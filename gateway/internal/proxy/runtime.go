@@ -183,8 +183,18 @@ type Settings struct {
 	IdleConnectionTimeout     time.Duration
 	ExpectContinueTimeout     time.Duration
 	UpstreamExpectContinue    ExpectContinuePolicy
+	RealIP                    RealIPPolicy
 	IPBlacklistCIDRs          []string
 	BlacklistCandidateWarning func(candidate, remote, host string)
+}
+
+// RealIPPolicy controls optional L7 trusted reverse-proxy / CDN real client
+// IP extraction (such as Cloudflare CF-Connecting-IP). When TrustedCIDRs is
+// empty, no inbound client-IP header is trusted.
+type RealIPPolicy struct {
+	Header       string
+	TrustedCIDRs []string
+	Recursive    bool
 }
 
 // ExpectContinuePolicy controls the legacy selective upstream Expect header.
@@ -235,11 +245,14 @@ type Runtime struct {
 	InternalPanic      func(error)
 	HistoryCapture     *HistoryCapture
 	expectPolicy       ExpectContinuePolicy
+	realIPHeader       string
+	realIPTrusted      []netip.Prefix
+	realIPRecursive    bool
 	blacklist          []netip.Prefix
 	blacklistWarning   func(candidate, remote, host string)
 	upstreamMu         sync.Mutex
 	upstreamCursor     map[string]int
-	upstreamActive     map[string][]int
+	upstreamActive     map[string]map[string]int
 }
 
 // HistoryCapture controls the bounded metadata copied into an asynchronous
@@ -282,9 +295,30 @@ func NewConfigured(initial *Snapshot, settings Settings) (*Runtime, error) {
 		}
 		blacklist = append(blacklist, prefix.Masked())
 	}
+	realIPTrusted := make([]netip.Prefix, 0, len(settings.RealIP.TrustedCIDRs))
+	for _, raw := range settings.RealIP.TrustedCIDRs {
+		prefix, err := netip.ParsePrefix(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, fmt.Errorf("invalid real IP trusted CIDR %q: %w", raw, err)
+		}
+		realIPTrusted = append(realIPTrusted, prefix.Masked())
+	}
+	realIPHeader := strings.TrimSpace(settings.RealIP.Header)
+	if realIPHeader == "" {
+		realIPHeader = "CF-Connecting-IP"
+	}
+	if strings.ContainsAny(realIPHeader, " \t\r\n:") {
+		return nil, fmt.Errorf("invalid real IP header %q", settings.RealIP.Header)
+	}
+	realIPHeader = http.CanonicalHeaderKey(realIPHeader)
 	r := &Runtime{
 		transport: &http.Transport{
-			Proxy:                 http.ProxyFromEnvironment,
+			Proxy: http.ProxyFromEnvironment,
+			DialContext: (&net.Dialer{
+				Timeout:   10 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			TLSHandshakeTimeout:   10 * time.Second,
 			DisableCompression:    true,
 			ForceAttemptHTTP2:     true,
 			MaxIdleConns:          settings.MaxIdleConnections,
@@ -294,10 +328,13 @@ func NewConfigured(initial *Snapshot, settings Settings) (*Runtime, error) {
 			ResponseHeaderTimeout: settings.ResponseHeaderTimeout,
 		},
 		expectPolicy:     normalizeExpectPolicy(settings.UpstreamExpectContinue),
+		realIPHeader:     realIPHeader,
+		realIPTrusted:    realIPTrusted,
+		realIPRecursive:  settings.RealIP.Recursive,
 		blacklist:        blacklist,
 		blacklistWarning: settings.BlacklistCandidateWarning,
 		upstreamCursor:   make(map[string]int),
-		upstreamActive:   make(map[string][]int),
+		upstreamActive:   make(map[string]map[string]int),
 	}
 	if initial == nil {
 		initial = &Snapshot{}
@@ -309,6 +346,39 @@ func (r *Runtime) Replace(next *Snapshot) {
 	if next != nil {
 		r.snapshot.Store(next)
 		r.pruneDerivedTransports()
+		r.pruneUpstreamState(next)
+	}
+}
+
+func (r *Runtime) pruneUpstreamState(next *Snapshot) {
+	livePools := make(map[string]struct{})
+	for _, site := range next.Sites {
+		for id := range site.UpstreamPools {
+			if id != "" {
+				livePools[id] = struct{}{}
+			}
+		}
+	}
+	r.upstreamMu.Lock()
+	defer r.upstreamMu.Unlock()
+	for id := range r.upstreamCursor {
+		if _, ok := livePools[id]; !ok {
+			delete(r.upstreamCursor, id)
+		}
+	}
+	for id, counts := range r.upstreamActive {
+		if _, ok := livePools[id]; !ok {
+			empty := true
+			for _, v := range counts {
+				if v > 0 {
+					empty = false
+					break
+				}
+			}
+			if empty {
+				delete(r.upstreamActive, id)
+			}
+		}
 	}
 }
 
@@ -342,7 +412,8 @@ func (r *Runtime) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// Keep the entry site's policy with the request, including early exits and
 	// requests which finish after a configuration reload.
 	site, matched, binding := r.match(req.Host)
-	captured := &responseCapture{ResponseWriter: w, clientIP: clientHost(req.RemoteAddr)}
+	effectiveClientIP, resolvedFromRealIP := r.resolveClientIP(req)
+	captured := &responseCapture{ResponseWriter: w, clientIP: effectiveClientIP}
 	captured.started = started
 	if strings.EqualFold(req.Header.Get("Upgrade"), "websocket") {
 		captured.responseMode = "upgrade"
@@ -501,7 +572,7 @@ func (r *Runtime) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	domain = normalizedHost(req.Host)
-	if blocked, candidate, cidr := site.ipAccessBlocked(req); blocked {
+	if blocked, candidate, cidr := r.siteIPAccessBlocked(site, req); blocked {
 		captured.clientIP = candidate
 		captured.blacklistScope = "site"
 		captured.blacklistCIDR = cidr
@@ -636,7 +707,7 @@ func (r *Runtime) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if r.shouldAddExpectContinue(req, out) {
 			out.Header.Set("Expect", "100-continue")
 		}
-		applyForwardedHeaders(out, req, transforms)
+		applyForwardedHeaders(out, req, transforms, effectiveClientIP)
 	}
 	transport, err := r.transportFor(webProxy, allowUnsafeTLS, site.ResponseHeaderTimeout)
 	if err != nil {
@@ -644,6 +715,15 @@ func (r *Runtime) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Length", "0")
 		w.WriteHeader(609)
 		return
+	}
+	proxyReq := req
+	if resolvedFromRealIP && effectiveClientIP != "" {
+		// ReverseProxy appends req.RemoteAddr to X-Forwarded-For after Director
+		// returns. Rewriting RemoteAddr on a shallow copy ensures the upstream
+		// receives only the trusted real client IP rather than the CDN edge IP.
+		copied := *req
+		copied.RemoteAddr = net.JoinHostPort(effectiveClientIP, "0")
+		proxyReq = &copied
 	}
 	(&httputil.ReverseProxy{Director: director, Transport: transport, ModifyResponse: func(response *http.Response) error {
 		// Retain the upstream body metadata before response-header transforms.
@@ -702,7 +782,7 @@ func (r *Runtime) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		http.Error(w, "upstream unavailable", http.StatusBadGateway)
-	}}).ServeHTTP(w, req)
+	}}).ServeHTTP(w, proxyReq)
 }
 
 func (r *Runtime) pickEndpoint(id string, pool UpstreamPool) (UpstreamEndpoint, func(), bool) {
@@ -751,10 +831,7 @@ func (r *Runtime) pickEndpoint(id string, pool UpstreamPool) (UpstreamEndpoint, 
 		active := r.upstreamActive[id]
 		best := -1
 		for i, candidate := range eligible {
-			value := 0
-			if candidate.index < len(active) {
-				value = active[candidate.index]
-			}
+			value := active[candidate.endpoint.Address]
 			if best == -1 || value < best {
 				best, selected = value, i
 			}
@@ -773,24 +850,26 @@ func (r *Runtime) pickEndpoint(id string, pool UpstreamPool) (UpstreamEndpoint, 
 			cursor -= candidate.endpoint.Weight
 		}
 	}
+	selectedAddr := eligible[selected].endpoint.Address
 	if strategy == "leastConnections" || strategy == "failover" {
 		active := r.upstreamActive[id]
-		if len(active) < len(pool.Endpoints) {
-			expanded := make([]int, len(pool.Endpoints))
-			copy(expanded, active)
-			active = expanded
+		if active == nil {
+			active = make(map[string]int, len(pool.Endpoints))
+			r.upstreamActive[id] = active
 		}
-		active[eligible[selected].index]++
-		r.upstreamActive[id] = active
+		active[selectedAddr]++
 	}
 	r.upstreamMu.Unlock()
 	release := func() {}
 	if strategy == "leastConnections" || strategy == "failover" {
 		release = func() {
 			r.upstreamMu.Lock()
-			active := r.upstreamActive[id]
-			if eligible[selected].index < len(active) && active[eligible[selected].index] > 0 {
-				active[eligible[selected].index]--
+			if active := r.upstreamActive[id]; active != nil {
+				if active[selectedAddr] > 1 {
+					active[selectedAddr]--
+				} else {
+					delete(active, selectedAddr)
+				}
 			}
 			r.upstreamMu.Unlock()
 		}
@@ -798,13 +877,14 @@ func (r *Runtime) pickEndpoint(id string, pool UpstreamPool) (UpstreamEndpoint, 
 	return eligible[selected].endpoint, release, true
 }
 
-func (site Site) ipAccessBlocked(request *http.Request) (bool, string, string) {
+func (r *Runtime) siteIPAccessBlocked(site Site, request *http.Request) (bool, string, string) {
 	mode := strings.ToLower(strings.TrimSpace(site.IPAccessMode))
 	if mode == "" || mode == "disabled" {
-		return false, clientHost(request.RemoteAddr), ""
+		client, _ := r.resolveClientIP(request)
+		return false, client, ""
 	}
-	candidate, _ := blacklistCandidate(request)
-	client := clientHost(request.RemoteAddr)
+	candidate, _ := r.blacklistCandidateFor(request)
+	client, _ := r.resolveClientIP(request)
 	if !candidate.IsValid() {
 		return mode == "whitelist", client, ""
 	}
@@ -914,11 +994,13 @@ func (r *Runtime) blocked(request *http.Request) bool {
 // specific CIDR wins so its counter remains useful when rules overlap.
 func (r *Runtime) blacklistMatch(request *http.Request) (int64, string, bool) {
 	if len(r.blacklist) == 0 && len(r.snapshot.Load().Blacklist) == 0 {
-		return 0, clientHost(request.RemoteAddr), false
+		client, _ := r.resolveClientIP(request)
+		return 0, client, false
 	}
-	candidate, fromForwarded := blacklistCandidate(request)
+	candidate, fromForwarded := r.blacklistCandidateFor(request)
 	if !candidate.IsValid() {
-		return 0, clientHost(request.RemoteAddr), false
+		client, _ := r.resolveClientIP(request)
+		return 0, client, false
 	}
 	if fromForwarded && r.blacklistWarning != nil {
 		r.blacklistWarning(candidate.String(), clientHost(request.RemoteAddr), request.Host)
@@ -943,7 +1025,7 @@ func (r *Runtime) blacklistMatch(request *http.Request) (int64, string, bool) {
 }
 
 func (r *Runtime) blacklistCIDR(request *http.Request) string {
-	candidate, _ := blacklistCandidate(request)
+	candidate, _ := r.blacklistCandidateFor(request)
 	if !candidate.IsValid() {
 		return ""
 	}
@@ -964,6 +1046,72 @@ func (r *Runtime) blacklistCIDR(request *http.Request) string {
 		}
 	}
 	return matched
+}
+
+func (r *Runtime) blacklistCandidateFor(request *http.Request) (netip.Addr, bool) {
+	if len(r.realIPTrusted) > 0 {
+		effective, _ := r.resolveClientIP(request)
+		if parsed, err := netip.ParseAddr(effective); err == nil {
+			return parsed.Unmap(), false
+		}
+		return netip.Addr{}, false
+	}
+	return blacklistCandidate(request)
+}
+
+func (r *Runtime) isTrustedRealIP(addr netip.Addr) bool {
+	for _, prefix := range r.realIPTrusted {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Runtime) resolveClientIP(request *http.Request) (string, bool) {
+	peer := clientHost(request.RemoteAddr)
+	if len(r.realIPTrusted) == 0 {
+		return peer, false
+	}
+	peerAddr, err := netip.ParseAddr(peer)
+	if err != nil {
+		return peer, false
+	}
+	peerAddr = peerAddr.Unmap()
+	if !r.isTrustedRealIP(peerAddr) {
+		return peerAddr.String(), false
+	}
+	values := request.Header.Values(r.realIPHeader)
+	if len(values) == 0 {
+		return peerAddr.String(), false
+	}
+	tokens := make([]string, 0, len(values))
+	for _, value := range values {
+		for _, part := range strings.Split(value, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				tokens = append(tokens, trimmed)
+			}
+		}
+	}
+	var lastValid netip.Addr
+	for i := len(tokens) - 1; i >= 0; i-- {
+		parsed, err := netip.ParseAddr(tokens[i])
+		if err != nil {
+			break
+		}
+		parsed = parsed.Unmap()
+		if !r.realIPRecursive {
+			return parsed.String(), true
+		}
+		lastValid = parsed
+		if !r.isTrustedRealIP(parsed) {
+			return parsed.String(), true
+		}
+	}
+	if lastValid.IsValid() {
+		return lastValid.String(), true
+	}
+	return peerAddr.String(), false
 }
 
 func blacklistCandidate(request *http.Request) (netip.Addr, bool) {
@@ -1007,7 +1155,7 @@ func (b *trailerSuppressingBody) Close() error {
 	return err
 }
 
-func applyForwardedHeaders(out *http.Request, req *http.Request, transform Transform) {
+func applyForwardedHeaders(out *http.Request, req *http.Request, transform Transform, effectiveClientIP string) {
 	if transform.Forwarded != "" && strings.EqualFold(transform.Action, "set") {
 		out.Header.Del("X-Forwarded-For")
 		out.Header.Del("X-Forwarded-Host")
@@ -1029,7 +1177,11 @@ func applyForwardedHeaders(out *http.Request, req *http.Request, transform Trans
 			parts = append(parts, `host="`+req.Host+`"`)
 		}
 		if wanted["for"] {
-			parts = append(parts, "for="+clientHost(req.RemoteAddr))
+			client := effectiveClientIP
+			if client == "" {
+				client = clientHost(req.RemoteAddr)
+			}
+			parts = append(parts, "for="+formatForwardedFor(client))
 		}
 		out.Header.Set("Forwarded", strings.Join(parts, ";"))
 		return
@@ -1043,6 +1195,18 @@ func applyForwardedHeaders(out *http.Request, req *http.Request, transform Trans
 	if transform.Prefix != "" && strings.EqualFold(transform.XForwarded, "set") {
 		out.Header.Set("X-Forwarded-Prefix", req.URL.Path)
 	}
+}
+
+func formatForwardedFor(client string) string {
+	trimmed := strings.Trim(strings.TrimSpace(client), "[]")
+	if addr, err := netip.ParseAddr(trimmed); err == nil {
+		addr = addr.Unmap()
+		if addr.Is6() {
+			return `"[` + addr.String() + `]"`
+		}
+		return addr.String()
+	}
+	return client
 }
 
 func (s Site) route(path string) (Rule, bool) {

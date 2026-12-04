@@ -278,8 +278,11 @@ func TestV2IPBlacklistEventsAndGatewayRole(t *testing.T) {
 	if err := base.QueryRow(ctx, `INSERT INTO gateway_ip_blacklist(cidr) VALUES ('203.0.113.0/24') RETURNING id`).Scan(&id); err != nil {
 		t.Fatalf("gateway insert blacklist: %v", err)
 	}
-	if _, err := base.Exec(ctx, `UPDATE gateway_ip_blacklist SET blocked_count = 1 WHERE id = $1`, id); err != nil {
-		t.Fatalf("gateway update blacklist: %v", err)
+	if _, err := base.Exec(ctx, `UPDATE gateway_ip_blacklist SET blocked_count = 1, last_blocked_at = clock_timestamp() WHERE id = $1`, id); err != nil {
+		t.Fatalf("gateway update blacklist hit counter: %v", err)
+	}
+	if _, err := base.Exec(ctx, `UPDATE gateway_ip_blacklist SET profile = '{"remark":"updated"}'::jsonb WHERE id = $1`, id); err != nil {
+		t.Fatalf("gateway update blacklist profile: %v", err)
 	}
 	if _, err := base.Exec(ctx, `DELETE FROM gateway_ip_blacklist WHERE id = $1`, id); err != nil {
 		t.Fatalf("gateway delete blacklist: %v", err)
@@ -294,7 +297,7 @@ WHERE resource_type = 'gateway_ip_blacklist'
 		t.Fatalf("read blacklist events: %v", err)
 	}
 	if events != 3 {
-		t.Fatalf("blacklist events=%d want=3", events)
+		t.Fatalf("blacklist events=%d want=3 (hit counter updates must not emit config events)", events)
 	}
 	var runtimeMaterialCount int
 	if err := base.QueryRow(ctx, `SELECT count(*) FROM gateway_runtime_material`).Scan(&runtimeMaterialCount); err != nil {

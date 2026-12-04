@@ -63,23 +63,153 @@ type Running struct {
 	done      chan struct{}
 }
 
-// requiredProxyListener validates the header before net/http receives a
-// connection. go-proxyproto deliberately reports a missing header from the
-// first Read only; net/http can otherwise turn that into an HTTP 400 response.
-// The proxy listener contract requires a transport-level rejection instead.
-type requiredProxyListener struct{ net.Listener }
+// requiredProxyListener validates the PROXY protocol header concurrently before
+// net/http receives a connection. go-proxyproto reports a missing header only
+// on the first Read; running that check off the accept loop prevents a single
+// stalled TCP client from blocking all other incoming connections.
+type requiredProxyListener struct {
+	net.Listener
+	slots     chan struct{}
+	ready     chan net.Conn
+	errCh     chan error
+	closed    chan struct{}
+	pendingMu sync.Mutex
+	pending   map[net.Conn]struct{}
+	wg        sync.WaitGroup
+	closeMu   sync.Once
+}
 
-func (l requiredProxyListener) Accept() (net.Conn, error) {
+func newRequiredProxyListener(base net.Listener, slots chan struct{}) *requiredProxyListener {
+	l := &requiredProxyListener{
+		Listener: base,
+		slots:    slots,
+		ready:    make(chan net.Conn, 64),
+		errCh:    make(chan error, 1),
+		closed:   make(chan struct{}),
+		pending:  make(map[net.Conn]struct{}),
+	}
+	l.wg.Add(1)
+	go l.acceptLoop()
+	return l
+}
+
+func (l *requiredProxyListener) isClosed() bool {
+	select {
+	case <-l.closed:
+		return true
+	default:
+		return false
+	}
+}
+
+func (l *requiredProxyListener) trackPending(conn net.Conn) bool {
+	l.pendingMu.Lock()
+	defer l.pendingMu.Unlock()
+	if l.isClosed() {
+		return false
+	}
+	l.pending[conn] = struct{}{}
+	return true
+}
+
+func (l *requiredProxyListener) untrackPending(conn net.Conn) {
+	l.pendingMu.Lock()
+	delete(l.pending, conn)
+	l.pendingMu.Unlock()
+}
+
+func (l *requiredProxyListener) acceptLoop() {
+	defer l.wg.Done()
 	for {
 		connection, err := l.Listener.Accept()
 		if err != nil {
-			return nil, err
+			if l.isClosed() || errors.Is(err, net.ErrClosed) {
+				select {
+				case l.errCh <- err:
+				default:
+				}
+				return
+			}
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				continue
+			}
+			select {
+			case <-l.closed:
+				return
+			case <-time.After(50 * time.Millisecond):
+				continue
+			}
 		}
-		if _, err := connection.Read(make([]byte, 0)); err == nil {
-			return connection, nil
+		select {
+		case l.slots <- struct{}{}:
+			l.wg.Add(1)
+			go func(conn net.Conn) {
+				defer l.wg.Done()
+				defer func() { <-l.slots }()
+				if !l.trackPending(conn) {
+					_ = conn.Close()
+					return
+				}
+				_, err := conn.Read(make([]byte, 0))
+				l.untrackPending(conn)
+				if err != nil {
+					_ = conn.Close()
+					return
+				}
+				if l.isClosed() {
+					_ = conn.Close()
+					return
+				}
+				select {
+				case l.ready <- conn:
+				case <-l.closed:
+					_ = conn.Close()
+				}
+			}(connection)
+		default:
+			_ = connection.Close()
 		}
-		_ = connection.Close()
 	}
+}
+
+func (l *requiredProxyListener) Accept() (net.Conn, error) {
+	select {
+	case conn, ok := <-l.ready:
+		if !ok {
+			return nil, net.ErrClosed
+		}
+		return conn, nil
+	case err := <-l.errCh:
+		return nil, err
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *requiredProxyListener) Close() error {
+	var err error
+	l.closeMu.Do(func() {
+		l.pendingMu.Lock()
+		close(l.closed)
+		pending := make([]net.Conn, 0, len(l.pending))
+		for conn := range l.pending {
+			pending = append(pending, conn)
+		}
+		clear(l.pending)
+		l.pendingMu.Unlock()
+
+		for _, conn := range pending {
+			_ = conn.Close()
+		}
+		err = l.Listener.Close()
+		l.wg.Wait()
+		close(l.ready)
+		for conn := range l.ready {
+			_ = conn.Close()
+		}
+	})
+	return err
 }
 
 type proxyRejectionLoggingListener struct {
@@ -292,25 +422,38 @@ func (r *Running) Close(ctx context.Context) error {
 	var first error
 	r.once.Do(func() {
 		close(r.done)
-		if r.h3 != nil {
-			if err := r.h3.Close(); err != nil && first == nil {
+		var mu sync.Mutex
+		recordErr := func(err error) {
+			if err == nil {
+				return
+			}
+			mu.Lock()
+			if first == nil {
 				first = err
 			}
+			mu.Unlock()
 		}
-		if r.h3Packet != nil {
-			if err := r.h3Packet.Close(); err != nil && first == nil {
-				first = err
-			}
+		var wg sync.WaitGroup
+		if r.h3 != nil {
+			wg.Add(1)
+			go func(server *http3.Server) {
+				defer wg.Done()
+				recordErr(server.Shutdown(ctx))
+			}(r.h3)
 		}
 		for _, listener := range r.listeners {
-			if err := listener.Close(); err != nil && first == nil {
-				first = err
-			}
+			recordErr(listener.Close())
 		}
 		for _, server := range r.servers {
-			if err := server.Shutdown(ctx); err != nil && first == nil {
-				first = err
-			}
+			wg.Add(1)
+			go func(srv *http.Server) {
+				defer wg.Done()
+				recordErr(srv.Shutdown(ctx))
+			}(server)
+		}
+		wg.Wait()
+		if r.h3Packet != nil {
+			recordErr(r.h3Packet.Close())
 		}
 	})
 	return first
@@ -418,7 +561,7 @@ func Start(config Config) (*Running, error) {
 					return proxyproto.REQUIRE, nil
 				}
 				listener = &proxyproto.Listener{Listener: listener, ConnPolicy: connPolicy, ReadHeaderTimeout: config.HeaderTimeout}
-				listener = requiredProxyListener{Listener: listener}
+				listener = newRequiredProxyListener(listener, tlsSlots)
 			} else {
 				listener = proxyRejectionLoggingListener{
 					Listener: &proxyproto.Listener{Listener: listener, Policy: policy, ReadHeaderTimeout: config.HeaderTimeout},
@@ -442,7 +585,11 @@ func Start(config Config) (*Running, error) {
 				pendingSlots: make(map[*tlsHandshakeSlot]struct{}), guard: guard,
 			}
 		}
-		server := &http.Server{Handler: handlerFor(name), ReadHeaderTimeout: 30 * time.Second, IdleTimeout: config.ActivityTimeout, MaxHeaderBytes: config.MaxRequestHeaderBytes, TLSConfig: serverTLSConfig, ErrorLog: errorLog}
+		idleTimeout := config.ActivityTimeout
+		if idleTimeout > 2*time.Minute {
+			idleTimeout = 2 * time.Minute
+		}
+		server := &http.Server{Handler: handlerFor(name), ReadHeaderTimeout: 30 * time.Second, IdleTimeout: idleTimeout, MaxHeaderBytes: config.MaxRequestHeaderBytes, TLSConfig: serverTLSConfig, ErrorLog: errorLog}
 		if tlsEnabled {
 			if err := http2.ConfigureServer(server, &http2.Server{MaxConcurrentStreams: uint32(config.MaxConcurrentRequests)}); err != nil {
 				_ = listener.Close()

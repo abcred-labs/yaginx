@@ -176,6 +176,11 @@ func runtimeProxySettings(cfg config.RuntimeDocument) (proxy.Settings, error) {
 			IncludedHosts:         cfg.Strings("proxy.upstreamExpectContinue", "includedHosts"),
 			IncludedPathPrefixes:  cfg.Strings("proxy.upstreamExpectContinue", "includedPathPrefixes"),
 		},
+		RealIP: proxy.RealIPPolicy{
+			Header:       cfg.String("proxy.realIP", "header"),
+			TrustedCIDRs: cfg.Strings("proxy.realIP", "trustedCIDRs"),
+			Recursive:    cfg.BoolOrDefault("proxy.realIP", "recursive", true),
+		},
 		IPBlacklistCIDRs: cfg.Strings("proxy", "ipBlacklistCIDRs"),
 	}, nil
 }

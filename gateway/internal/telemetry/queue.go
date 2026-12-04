@@ -282,8 +282,57 @@ func (q *queueCore[T]) run(ctx context.Context, interval time.Duration, batchSiz
 		case <-ticker.C:
 			flushBatch()
 		case <-ctx.Done():
-			discardBatch()
-			return
+			drainCtx, drainCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer drainCancel()
+			discardRemaining := func() {
+				discardBatch()
+				for {
+					select {
+					case value := <-q.events:
+						q.stats.residentBytes.Add(-int64(q.sizeOf(value)))
+						q.stats.drop(DropRetry)
+					default:
+						return
+					}
+				}
+			}
+			drainFlush := func() bool {
+				for len(batch) > 0 {
+					end := min(len(batch), batchSize)
+					chunk := batch[:end]
+					q.stats.batchDepth.Store(int64(len(batch)))
+					if err := flush(drainCtx, chunk); err != nil {
+						q.stats.failed.Add(1)
+						discardRemaining()
+						return false
+					}
+					q.stats.residentBytes.Add(-batchBytesOf(chunk, q.sizeOf))
+					clear(chunk)
+					batch = batch[end:]
+				}
+				batch = batch[:0]
+				q.stats.batchDepth.Store(0)
+				return true
+			}
+			if len(batch) >= batchSize && !drainFlush() {
+				return
+			}
+			for {
+				select {
+				case value := <-q.events:
+					q.stats.residentBytes.Add(-int64(q.sizeOf(value)))
+					batch = append(batch, value)
+					q.stats.residentBytes.Add(int64(q.sizeOf(value)))
+					if len(batch) >= batchSize {
+						if !drainFlush() {
+							return
+						}
+					}
+				default:
+					drainFlush()
+					return
+				}
+			}
 		}
 	}
 }

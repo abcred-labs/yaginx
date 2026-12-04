@@ -48,8 +48,15 @@ WHERE event.created_at < $1
 
 // LoadProxySnapshot is the database-to-runtime boundary. Invalid rows abort
 // the entire candidate so callers retain their last-known-good snapshot.
+// All reads execute in a single REPEATABLE READ read-only transaction so the
+// recorded revision matches the exact website and blacklist view loaded.
 func (p *Postgres) LoadProxySnapshot(ctx context.Context) (*proxy.Snapshot, error) {
-	rows, err := p.pool.Query(ctx, "SELECT id,name,specifications,hosts,proxy_rules,proxy_transforms,simple_responses FROM website ORDER BY id")
+	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	rows, err := tx.Query(ctx, "SELECT id,name,specifications,hosts,proxy_rules,proxy_transforms,simple_responses FROM website ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +78,8 @@ func (p *Postgres) LoadProxySnapshot(ctx context.Context) (*proxy.Snapshot, erro
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	blacklistRows, err := p.pool.Query(ctx, "SELECT id,cidr::text FROM gateway_ip_blacklist WHERE removed_at IS NULL ORDER BY masklen(cidr) DESC,id")
+	rows.Close()
+	blacklistRows, err := tx.Query(ctx, "SELECT id,cidr::text FROM gateway_ip_blacklist WHERE removed_at IS NULL ORDER BY masklen(cidr) DESC,id")
 	if err != nil {
 		return nil, err
 	}
@@ -86,8 +94,9 @@ func (p *Postgres) LoadProxySnapshot(ctx context.Context) (*proxy.Snapshot, erro
 	if err := blacklistRows.Err(); err != nil {
 		return nil, err
 	}
+	blacklistRows.Close()
 	var revision int64
-	err = p.pool.QueryRow(ctx, "SELECT revision FROM gateway_config_revision LIMIT 1").Scan(&revision)
+	err = tx.QueryRow(ctx, "SELECT revision FROM gateway_config_revision LIMIT 1").Scan(&revision)
 	if err == nil {
 		snapshot.Revision = revision
 	} else if !errors.Is(err, pgx.ErrNoRows) {

@@ -27,3 +27,21 @@ func TestClientIPAllowedRejectsMalformedCIDR(t *testing.T) {
 		t.Fatal("malformed CIDR was accepted")
 	}
 }
+
+func TestDefaultManagementCIDRsIncludeIPv6LoopbackAndULA(t *testing.T) {
+	defaults := DefaultManagementCIDRs()
+	for _, tc := range []struct {
+		ip      string
+		allowed bool
+	}{
+		{"127.0.0.1", true},
+		{"::1", true},
+		{"fd12:3456:789a::1", true},
+		{"2001:db8::1", false},
+	} {
+		got, err := ClientIPAllowed(tc.ip, defaults)
+		if err != nil || got != tc.allowed {
+			t.Fatalf("ClientIPAllowed(%q, DefaultManagementCIDRs()) = %v, %v; want %v", tc.ip, got, err, tc.allowed)
+		}
+	}
+}

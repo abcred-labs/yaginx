@@ -52,3 +52,24 @@ func TestIssueIdentityUsesLegacyClaimsAndClockWindow(t *testing.T) {
 		t.Fatal("token beyond legacy 30 second expiry grace was accepted")
 	}
 }
+
+func TestVerifyRejectsShortOrEmptyKeyAndNonHS256Header(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	header := b64([]byte(`{"alg":"HS256","typ":"JWT"}`))
+	payload := b64([]byte(`{"uid":"1","uname":"u","email":"u@example.test","iss":"i","aud":"a","iat":1700000000,"nbf":1699999970,"exp":1700000600}`))
+	unsigned := header + "." + payload
+	forgedEmpty := unsigned + "." + b64(sign(nil, []byte(unsigned)))
+	emptyKeys := Keys{Issuer: "i", Audience: "a", Session: time.Minute}
+	if _, err := emptyKeys.Verify(forgedEmpty, now); err == nil {
+		t.Fatal("Verify accepted token signed with empty key")
+	}
+
+	validKey := []byte("01234567890123456789012345678901")
+	noneHeader := b64([]byte(`{"alg":"none","typ":"JWT"}`))
+	noneUnsigned := noneHeader + "." + payload
+	noneToken := noneUnsigned + "." + b64(sign(validKey, []byte(noneUnsigned)))
+	keys := Keys{Current: validKey, Issuer: "i", Audience: "a", Session: time.Minute}
+	if _, err := keys.Verify(noneToken, now); err == nil {
+		t.Fatal("Verify accepted token with alg=none header")
+	}
+}

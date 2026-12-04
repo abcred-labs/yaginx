@@ -134,19 +134,19 @@ func runSetup(ctx context.Context, configPath, reason string, stdout, stderr io.
 		fmt.Fprintf(stderr, "setup token: %v\n", err)
 		return 1
 	}
+	listener, listenAddr, err := listenSetup()
+	if err != nil {
+		fmt.Fprintf(stderr, "setup listener: %v\n", err)
+		return 1
+	}
 	server := &http.Server{
-		Addr:              setupAddress,
+		Addr:              listenAddr,
 		Handler:           setupHandler(configPath, reason, auth),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
 	}
-	listener, err := net.Listen("tcp4", setupAddress)
-	if err != nil {
-		fmt.Fprintf(stderr, "setup listener: %v\n", err)
-		return 1
-	}
-	fmt.Fprintf(stdout, "setup mode: reason=%q; listen=%s; open http://<server>:9090/; token=%s; token expires at %s; setup closes after initialization\n", reason, setupAddress, auth.token, auth.expires.Format(time.RFC3339))
+	fmt.Fprintf(stdout, "setup mode: reason=%q; listen=%s; open http://<server>:9090/; token=%s; token expires at %s; setup closes after initialization\n", reason, listenAddr, auth.token, auth.expires.Format(time.RFC3339))
 	go func() {
 		<-ctx.Done()
 		_ = server.Shutdown(context.Background())
@@ -156,6 +156,17 @@ func runSetup(ctx context.Context, configPath, reason string, stdout, stderr io.
 		return 1
 	}
 	return 0
+}
+
+func listenSetup() (net.Listener, string, error) {
+	if listener, err := net.Listen("tcp", ":9090"); err == nil {
+		return listener, listener.Addr().String(), nil
+	}
+	listener, err := net.Listen("tcp4", setupAddress)
+	if err != nil {
+		return nil, "", err
+	}
+	return listener, listener.Addr().String(), nil
 }
 
 func setupHandler(configPath, reason string, auth *setupAuth) http.Handler {

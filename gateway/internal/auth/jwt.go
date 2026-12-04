@@ -72,16 +72,30 @@ func (k Keys) IssueIdentity(uid, uname, email, ssid string, now time.Time) (stri
 }
 
 func (k Keys) Verify(token string, now time.Time) (Claims, error) {
+	if len(k.Current) < 32 {
+		return Claims{}, fmt.Errorf("JWT signing key must be at least 32 bytes")
+	}
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return Claims{}, fmt.Errorf("malformed bearer token")
+	}
+	rawHeader, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return Claims{}, fmt.Errorf("malformed bearer header")
+	}
+	var header struct {
+		Alg string `json:"alg"`
+		Typ string `json:"typ"`
+	}
+	if err := json.Unmarshal(rawHeader, &header); err != nil || header.Alg != "HS256" || (header.Typ != "" && header.Typ != "JWT") {
+		return Claims{}, fmt.Errorf("unsupported bearer header")
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
 		return Claims{}, fmt.Errorf("malformed bearer signature")
 	}
 	unsigned := parts[0] + "." + parts[1]
-	valid := hmac.Equal(raw, sign(k.Current, []byte(unsigned))) || (len(k.Previous) > 0 && hmac.Equal(raw, sign(k.Previous, []byte(unsigned))))
+	valid := hmac.Equal(raw, sign(k.Current, []byte(unsigned))) || (len(k.Previous) >= 32 && hmac.Equal(raw, sign(k.Previous, []byte(unsigned))))
 	if !valid {
 		return Claims{}, fmt.Errorf("invalid bearer signature")
 	}

@@ -65,6 +65,14 @@ func (s *Schedule) MarkCompleted(now time.Time, completed Due) {
 }
 
 func (s *Schedule) duePeriod(now time.Time, period, delay time.Duration, last *int64) bool {
+	if !s.isPeriodDue(now, period, delay, *last) {
+		return false
+	}
+	*last = now.Truncate(period).Unix()
+	return true
+}
+
+func (s *Schedule) isPeriodDue(now time.Time, period, delay time.Duration, last int64) bool {
 	if delay < 0 {
 		delay = 0
 	}
@@ -72,12 +80,18 @@ func (s *Schedule) duePeriod(now time.Time, period, delay time.Duration, last *i
 	if now.Before(boundary.Add(delay)) {
 		return false
 	}
-	key := boundary.Unix()
-	if *last == key {
-		return false
+	return last != boundary.Unix()
+}
+
+// PeekDue reports which report cycles are due at now without advancing the
+// completion cursors, so failed or lock-contended cycles can retry cleanly.
+func (s *Schedule) PeekDue(now time.Time) Due {
+	now = now.UTC()
+	return Due{
+		Minutely: s.isPeriodDue(now, time.Minute, s.MinutelyDelay, s.lastMinute),
+		Hourly:   s.isPeriodDue(now, time.Hour, s.HourlyDelay, s.lastHour),
+		Daily:    s.isPeriodDue(now, 24*time.Hour, s.DailyDelay, s.lastDay),
 	}
-	*last = key
-	return true
 }
 
 // Materializer runs the report cycles. A hint on DirtyPeriods materializes
@@ -112,6 +126,40 @@ func (m *Materializer) Catchup(ctx context.Context) {
 	m.Schedule.MarkCompleted(now, completed)
 }
 
+func (m *Materializer) materializeHint(ctx context.Context, hint telemetry.PeriodHint) {
+	begin := time.Unix(hint.Period, 0).UTC()
+	end := begin.Add(time.Minute)
+	options := repository.TrafficMaterializationOptions{Minutely: hint.Cycle == 5, Hourly: hint.Cycle == 10, StatementTimeout: m.Settings.StatementTimeout}
+	if hint.Cycle == 10 {
+		end = begin.Add(time.Hour)
+	}
+	m.materialize(ctx, begin, end, options)
+}
+
+func (m *Materializer) runDue(ctx context.Context) {
+	now := time.Now()
+	due := m.Schedule.PeekDue(now)
+	if !due.Any() {
+		return
+	}
+	minuteBegin, minuteEnd := MinutelyReconciliationWindow(now, m.Settings.MinutelyLookback)
+	reportBegin, reportEnd := ReconciliationWindow(now, m.Settings.ReconciliationLookback)
+	var completed Due
+	if due.Minutely {
+		completed.Minutely = m.materialize(ctx, minuteBegin, minuteEnd, repository.TrafficMaterializationOptions{Minutely: true, StatementTimeout: m.Settings.StatementTimeout})
+	}
+	if due.Hourly && m.materialize(ctx, reportBegin, reportEnd, repository.TrafficMaterializationOptions{Hourly: true, StatementTimeout: m.Settings.StatementTimeout}) {
+		completed.Hourly = true
+		m.updateStatisticsHealth(ctx, reportBegin, reportEnd)
+	}
+	if due.Daily {
+		completed.Daily = m.materialize(ctx, reportBegin, reportEnd, repository.TrafficMaterializationOptions{Daily: true, StatementTimeout: m.Settings.StatementTimeout})
+	}
+	if completed.Any() {
+		m.Schedule.MarkCompleted(now, completed)
+	}
+}
+
 func (m *Materializer) Run(ctx context.Context) {
 	interval := m.Interval
 	if interval <= 0 {
@@ -119,38 +167,19 @@ func (m *Materializer) Run(ctx context.Context) {
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	m.runDue(ctx)
 	for {
-		select {
-		case hint := <-m.DirtyPeriods:
-			begin := time.Unix(hint.Period, 0).UTC()
-			end := begin.Add(time.Minute)
-			options := repository.TrafficMaterializationOptions{Minutely: hint.Cycle == 5, Hourly: hint.Cycle == 10, StatementTimeout: m.Settings.StatementTimeout}
-			if hint.Cycle == 10 {
-				end = begin.Add(time.Hour)
-			}
-			m.materialize(ctx, begin, end, options)
-			continue
-		default:
-		}
-		now := time.Now()
-		due := m.Schedule.Due(now)
-		if due.Any() {
-			minuteBegin, minuteEnd := MinutelyReconciliationWindow(now, m.Settings.MinutelyLookback)
-			reportBegin, reportEnd := ReconciliationWindow(now, m.Settings.ReconciliationLookback)
-			if due.Minutely {
-				m.materialize(ctx, minuteBegin, minuteEnd, repository.TrafficMaterializationOptions{Minutely: true, StatementTimeout: m.Settings.StatementTimeout})
-			}
-			if due.Hourly && m.materialize(ctx, reportBegin, reportEnd, repository.TrafficMaterializationOptions{Hourly: true, StatementTimeout: m.Settings.StatementTimeout}) {
-				m.updateStatisticsHealth(ctx, reportBegin, reportEnd)
-			}
-			if due.Daily {
-				m.materialize(ctx, reportBegin, reportEnd, repository.TrafficMaterializationOptions{Daily: true, StatementTimeout: m.Settings.StatementTimeout})
-			}
-		}
 		select {
 		case <-ctx.Done():
 			return
+		case hint, ok := <-m.DirtyPeriods:
+			if !ok {
+				m.DirtyPeriods = nil
+				continue
+			}
+			m.materializeHint(ctx, hint)
 		case <-ticker.C:
+			m.runDue(ctx)
 		}
 	}
 }

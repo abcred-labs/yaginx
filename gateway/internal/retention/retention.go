@@ -30,35 +30,41 @@ type Telemetry struct {
 
 func (t Telemetry) Run(ctx context.Context) {
 	runDaily(ctx, func() {
-		now := time.Now().UTC()
-		if err := t.Store.PruneACMEKeyValues(ctx, now); err != nil && ctx.Err() == nil {
-			t.Logger.Error("prune ACME key-value retention", "error", err)
-			t.Events.Record(ctx, "certificate", "key_value_prune", "warning", "ACME_KEY_VALUE_RETENTION_FAILED", err)
-		}
-		stats, err := t.Store.PruneTelemetryWithStats(ctx, now, t.ContributionRetention, t.MonitorInfoRetention, t.TrafficDays, t.ReportDays, t.HistoryHours, t.BatchSize)
-		if err != nil && ctx.Err() == nil {
-			t.Logger.Error("prune telemetry retention", "error", err)
-			t.Events.Record(ctx, "telemetry", "prune", "warning", "TELEMETRY_RETENTION_FAILED", err)
-		} else if ctx.Err() == nil {
-			for table, rows := range stats.Deleted {
-				if rows > 0 {
-					t.Logger.Info("pruned telemetry retention", "table", table, "rows", rows)
+		_, err := t.Store.TryWithAdvisoryLock(ctx, repository.RetentionTelemetryLockKey, func(ctx context.Context) error {
+			now := time.Now().UTC()
+			if err := t.Store.PruneACMEKeyValues(ctx, now); err != nil && ctx.Err() == nil {
+				t.Logger.Error("prune ACME key-value retention", "error", err)
+				t.Events.Record(ctx, "certificate", "key_value_prune", "warning", "ACME_KEY_VALUE_RETENTION_FAILED", err)
+			}
+			stats, err := t.Store.PruneTelemetryWithStats(ctx, now, t.ContributionRetention, t.MonitorInfoRetention, t.TrafficDays, t.ReportDays, t.HistoryHours, t.BatchSize)
+			if err != nil && ctx.Err() == nil {
+				t.Logger.Error("prune telemetry retention", "error", err)
+				t.Events.Record(ctx, "telemetry", "prune", "warning", "TELEMETRY_RETENTION_FAILED", err)
+			} else if ctx.Err() == nil {
+				for table, rows := range stats.Deleted {
+					if rows > 0 {
+						t.Logger.Info("pruned telemetry retention", "table", table, "rows", rows)
+					}
+				}
+				if stats.BlockedContributionRows > 0 {
+					t.Logger.Warn("telemetry retention waiting for complete reports", "table", "gateway_traffic_contribution", "rows", stats.BlockedContributionRows)
 				}
 			}
-			if stats.BlockedContributionRows > 0 {
-				t.Logger.Warn("telemetry retention waiting for complete reports", "table", "gateway_traffic_contribution", "rows", stats.BlockedContributionRows)
-			}
-		}
-		reportDeleted, err := t.Store.PruneReportCyclesWithStats(ctx, now, t.MinuteReportDays, t.HourlyReportDays, t.BatchSize)
-		if err != nil && ctx.Err() == nil {
-			t.Logger.Error("prune detailed report retention", "error", err)
-			t.Events.Record(ctx, "telemetry", "report_prune", "warning", "REPORT_RETENTION_FAILED", err)
-		} else if ctx.Err() == nil {
-			for table, rows := range reportDeleted {
-				if rows > 0 {
-					t.Logger.Info("pruned detailed report retention", "table", table, "rows", rows)
+			reportDeleted, err := t.Store.PruneReportCyclesWithStats(ctx, now, t.MinuteReportDays, t.HourlyReportDays, t.BatchSize)
+			if err != nil && ctx.Err() == nil {
+				t.Logger.Error("prune detailed report retention", "error", err)
+				t.Events.Record(ctx, "telemetry", "report_prune", "warning", "REPORT_RETENTION_FAILED", err)
+			} else if ctx.Err() == nil {
+				for table, rows := range reportDeleted {
+					if rows > 0 {
+						t.Logger.Info("pruned detailed report retention", "table", table, "rows", rows)
+					}
 				}
 			}
+			return nil
+		})
+		if err != nil && ctx.Err() == nil {
+			t.Logger.Error("acquire telemetry retention lock", "error", err)
 		}
 	})
 }
@@ -74,7 +80,10 @@ type ConfigEvents struct {
 
 func (c ConfigEvents) Run(ctx context.Context) {
 	runDaily(ctx, func() {
-		if err := c.Store.PruneConfigEvents(ctx, time.Now().UTC(), c.Retention, c.InactiveAfter); err != nil && ctx.Err() == nil {
+		_, err := c.Store.TryWithAdvisoryLock(ctx, repository.RetentionConfigEventsLockKey, func(ctx context.Context) error {
+			return c.Store.PruneConfigEvents(ctx, time.Now().UTC(), c.Retention, c.InactiveAfter)
+		})
+		if err != nil && ctx.Err() == nil {
 			c.Logger.Error("prune configuration events", "error", err)
 		}
 	})
@@ -90,7 +99,10 @@ type AccountSessions struct {
 
 func (a AccountSessions) Run(ctx context.Context) {
 	runDaily(ctx, func() {
-		if err := a.Store.PruneExpiredAccountSessions(ctx, time.Now().UTC()); err != nil && ctx.Err() == nil {
+		_, err := a.Store.TryWithAdvisoryLock(ctx, repository.RetentionAccountSessionsLockKey, func(ctx context.Context) error {
+			return a.Store.PruneExpiredAccountSessions(ctx, time.Now().UTC())
+		})
+		if err != nil && ctx.Err() == nil {
 			a.Logger.Error("prune expired account sessions", "error", err)
 		}
 	})

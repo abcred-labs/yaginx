@@ -165,7 +165,8 @@ func (p *Postgres) ClaimNodeRestart(ctx context.Context, nodeID string) (bool, e
 	var active bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(
 		SELECT 1 FROM gateway_node
-		WHERE status IN ('active', 'draining') AND state_reason LIKE 'restart:%'
+		WHERE (status = 'draining' OR (status = 'active' AND state_reason = 'restart:starting'))
+		  AND state_reason LIKE 'restart:%'
 		  AND COALESCE(extract(epoch FROM (clock_timestamp() - last_heartbeat_at)) * 1000000000 < $1, false)
 	)`, p.heartbeatStaleAfter.Nanoseconds()).Scan(&active); err != nil {
 		return false, err
@@ -175,7 +176,8 @@ func (p *Postgres) ClaimNodeRestart(ctx context.Context, nodeID string) (bool, e
 	}
 	var claimed bool
 	if err := tx.QueryRow(ctx, `UPDATE gateway_node
-		SET status='draining', state_reason='restart:runtime-config',
+		SET status='draining',
+		    state_reason=CASE WHEN state_reason LIKE 'restart:%' THEN state_reason ELSE 'restart:runtime-config' END,
 		    drain_started_at=clock_timestamp(), state_changed_at=clock_timestamp()
 		WHERE node_id=$1::uuid AND status='active'
 		  AND restart_generation > observed_restart_generation

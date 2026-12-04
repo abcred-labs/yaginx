@@ -1474,3 +1474,193 @@ func TestPruneDerivedTransportsKeepsRecentlyUsed(t *testing.T) {
 		t.Fatal("idle transport should have been pruned and rebuilt")
 	}
 }
+
+func TestRealIPResolvesTrustedCloudflareAndBlocksSpoofing(t *testing.T) {
+	var upstreamXFF, upstreamCF string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamXFF = r.Header.Get("X-Forwarded-For")
+		upstreamCF = r.Header.Get("CF-Connecting-IP")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	settings := DefaultSettings()
+	settings.RealIP = RealIPPolicy{
+		Header:       "CF-Connecting-IP",
+		TrustedCIDRs: []string{"172.64.0.0/13", "2400:cb00::/32"},
+		Recursive:    true,
+	}
+	runtime, err := NewConfigured(&Snapshot{
+		Sites: []Site{{Hosts: []string{"cftest.example.com", "test.example.com"}, Destination: upstream.URL}},
+	}, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []event.Event
+	runtime.Record = func(ev event.Event) { events = append(events, ev) }
+
+	// 1. Trusted Cloudflare IPv4 peer with CF-Connecting-IP + spoofed X-Forwarded-For.
+	req := httptest.NewRequest(http.MethodGet, "https://cftest.example.com/fwdev/HEADER_INFO", nil)
+	req.RemoteAddr = "172.69.22.10:54321"
+	req.Header.Set("CF-Connecting-IP", "203.0.113.42")
+	req.Header.Set("X-Forwarded-For", "1.2.3.4")
+	res := httptest.NewRecorder()
+	runtime.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("status=%d want 200", res.Code)
+	}
+	if upstreamXFF != "203.0.113.42" || upstreamCF != "203.0.113.42" {
+		t.Fatalf("trusted CF peer: upstream XFF=%q CF=%q, want 203.0.113.42", upstreamXFF, upstreamCF)
+	}
+	if len(events) != 1 || events[0].ClientIP != "203.0.113.42" {
+		t.Fatalf("trusted CF peer: recorded events=%#v", events)
+	}
+
+	// 2. Untrusted direct peer (grey cloud) spoofing CF-Connecting-IP and X-Forwarded-For.
+	upstreamXFF, upstreamCF = "", ""
+	events = nil
+	directReq := httptest.NewRequest(http.MethodGet, "https://test.example.com/fwdev/HEADER_INFO", nil)
+	directReq.RemoteAddr = "198.51.100.7:12345"
+	directReq.Header.Set("CF-Connecting-IP", "8.8.8.8")
+	directReq.Header.Set("X-Forwarded-For", "9.9.9.9")
+	directRes := httptest.NewRecorder()
+	runtime.ServeHTTP(directRes, directReq)
+	if upstreamXFF != "198.51.100.7" {
+		t.Fatalf("untrusted peer: upstream XFF=%q want 198.51.100.7", upstreamXFF)
+	}
+	if len(events) != 1 || events[0].ClientIP != "198.51.100.7" {
+		t.Fatalf("untrusted peer: recorded events=%#v", events)
+	}
+
+	// 3. Trusted Cloudflare IPv6 peer with IPv6 client IP.
+	upstreamXFF, upstreamCF = "", ""
+	events = nil
+	v6Req := httptest.NewRequest(http.MethodGet, "https://cftest.example.com/fwdev/HEADER_INFO", nil)
+	v6Req.RemoteAddr = "[2400:cb00:1::2]:44321"
+	v6Req.Header.Set("CF-Connecting-IP", "2001:db8::99")
+	v6Res := httptest.NewRecorder()
+	runtime.ServeHTTP(v6Res, v6Req)
+	if upstreamXFF != "2001:db8::99" {
+		t.Fatalf("trusted IPv6 CF peer: upstream XFF=%q want 2001:db8::99", upstreamXFF)
+	}
+	if len(events) != 1 || events[0].ClientIP != "2001:db8::99" {
+		t.Fatalf("trusted IPv6 CF peer: recorded events=%#v", events)
+	}
+}
+
+func TestRealIPRecursiveAndBlacklistEnforcement(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	settings := DefaultSettings()
+	settings.RealIP = RealIPPolicy{
+		Header:       "X-Forwarded-For",
+		TrustedCIDRs: []string{"172.64.0.0/13", "10.0.0.0/8"},
+		Recursive:    true,
+	}
+	runtime, err := NewConfigured(&Snapshot{
+		Sites: []Site{{
+			Hosts:         []string{"app.example.com"},
+			Destination:   upstream.URL,
+			IPAccessMode:  "blacklist",
+			IPAccessCIDRs: []string{"203.0.113.55/32"},
+		}},
+		Blacklist: []BlacklistRule{{ID: 77, CIDR: "198.51.100.99/32"}},
+	}, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Multi-hop trusted chain skips trusted 172.69.1.5 and blocks real client 198.51.100.99.
+	req := httptest.NewRequest(http.MethodGet, "https://app.example.com/", nil)
+	req.RemoteAddr = "10.0.0.5:4444"
+	req.Header.Set("X-Forwarded-For", "198.51.100.99, 172.69.1.5")
+	res := httptest.NewRecorder()
+	runtime.ServeHTTP(res, req)
+	if res.Code != http.StatusForbidden {
+		t.Fatalf("gateway blacklist over trusted chain: status=%d want 403", res.Code)
+	}
+
+	// Site blacklist matches resolved client 203.0.113.55.
+	siteReq := httptest.NewRequest(http.MethodGet, "https://app.example.com/", nil)
+	siteReq.RemoteAddr = "172.69.1.5:4444"
+	siteReq.Header.Set("X-Forwarded-For", "203.0.113.55")
+	siteRes := httptest.NewRecorder()
+	runtime.ServeHTTP(siteRes, siteReq)
+	if siteRes.Code != http.StatusForbidden {
+		t.Fatalf("site blacklist over trusted peer: status=%d want 403", siteRes.Code)
+	}
+
+	// Untrusted peer cannot spoof X-Forwarded-For to trigger or bypass blacklist.
+	spoofReq := httptest.NewRequest(http.MethodGet, "https://app.example.com/", nil)
+	spoofReq.RemoteAddr = "203.0.113.10:4444"
+	spoofReq.Header.Set("X-Forwarded-For", "198.51.100.99")
+	spoofRes := httptest.NewRecorder()
+	runtime.ServeHTTP(spoofRes, spoofReq)
+	if spoofRes.Code != http.StatusOK {
+		t.Fatalf("untrusted peer spoofing blacklisted XFF: status=%d want 200", spoofRes.Code)
+	}
+}
+
+func TestNewConfiguredRejectsInvalidRealIPConfig(t *testing.T) {
+	badCIDR := DefaultSettings()
+	badCIDR.RealIP = RealIPPolicy{TrustedCIDRs: []string{"not-a-cidr"}}
+	if _, err := NewConfigured(nil, badCIDR); err == nil {
+		t.Fatal("expected error for invalid real IP CIDR")
+	}
+
+	badHeader := DefaultSettings()
+	badHeader.RealIP = RealIPPolicy{Header: "Bad Header:Name", TrustedCIDRs: []string{"172.64.0.0/13"}}
+	if _, err := NewConfigured(nil, badHeader); err == nil {
+		t.Fatal("expected error for invalid real IP header")
+	}
+}
+
+func TestRFC7239ForwardedFormatsIPv6WithBracketsAndQuotes(t *testing.T) {
+	var upstreamForwarded string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamForwarded = r.Header.Get("Forwarded")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	settings := DefaultSettings()
+	settings.RealIP = RealIPPolicy{
+		Header:       "CF-Connecting-IP",
+		TrustedCIDRs: []string{"172.64.0.0/13", "2400:cb00::/32"},
+		Recursive:    true,
+	}
+	runtime, err := NewConfigured(&Snapshot{
+		Sites: []Site{{
+			Hosts:       []string{"fwd.example.com"},
+			Destination: upstream.URL,
+			Transforms:  Transform{Forwarded: "for,proto", Action: "set"},
+		}},
+	}, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// IPv6 client resolved through Cloudflare must be quoted and bracketed per RFC 7239.
+	reqV6 := httptest.NewRequest(http.MethodGet, "https://fwd.example.com/", nil)
+	reqV6.RemoteAddr = "172.69.10.2:44321"
+	reqV6.Header.Set("CF-Connecting-IP", "2001:db8::99")
+	resV6 := httptest.NewRecorder()
+	runtime.ServeHTTP(resV6, reqV6)
+	if upstreamForwarded != `proto=https;for="[2001:db8::99]"` {
+		t.Fatalf("IPv6 Forwarded = %q, want proto=https;for=\"[2001:db8::99]\"", upstreamForwarded)
+	}
+
+	// IPv4 client stays unquoted.
+	upstreamForwarded = ""
+	reqV4 := httptest.NewRequest(http.MethodGet, "https://fwd.example.com/", nil)
+	reqV4.RemoteAddr = "172.69.10.2:44321"
+	reqV4.Header.Set("CF-Connecting-IP", "203.0.113.42")
+	resV4 := httptest.NewRecorder()
+	runtime.ServeHTTP(resV4, reqV4)
+	if upstreamForwarded != "proto=https;for=203.0.113.42" {
+		t.Fatalf("IPv4 Forwarded = %q, want proto=https;for=203.0.113.42", upstreamForwarded)
+	}
+}

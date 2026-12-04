@@ -22,7 +22,7 @@ func TestRuntimeDefaultsExposeUnifiedPorts(t *testing.T) {
 	if ports["bindAddress"] != "0.0.0.0" || ports["http"] != float64(8080) || ports["proxyHttps"] != float64(9443) || ports["management"] != float64(9090) {
 		t.Fatalf("unified port defaults were not materialized: %#v", ports)
 	}
-	if got := (RuntimeDocument{Values: v}).Strings("management", "allowedCIDRs"); len(got) != 5 || got[0] != "127.0.0.1/32" || got[4] != "100.64.0.0/10" {
+	if got := (RuntimeDocument{Values: v}).Strings("management", "allowedCIDRs"); len(got) != 7 || got[0] != "127.0.0.1/32" || got[5] != "::1/128" || got[6] != "fc00::/7" {
 		t.Fatalf("management CIDR defaults = %#v", got)
 	}
 	if got := section(v, "database")["minimumServerMajor"]; got != float64(15) {
@@ -316,7 +316,7 @@ func TestRuntimeNestedSectionAccess(t *testing.T) {
 	if err := applyRuntimeDefaults(v); err != nil {
 		t.Fatal(err)
 	}
-	if got := (RuntimeDocument{Values: v}).Strings("listeners.proxyProtocol", "trustedCIDRs"); len(got) != 5 {
+	if got := (RuntimeDocument{Values: v}).Strings("listeners.proxyProtocol", "trustedCIDRs"); len(got) != 7 {
 		t.Fatalf("trusted CIDRs = %#v, want default nested values", got)
 	}
 	if got, err := (RuntimeDocument{Values: v}).Duration("listeners.proxyProtocol", "headerTimeout"); err != nil || got.String() != "30s" {
@@ -447,5 +447,57 @@ func TestRuntimeDoesNotApplyRemovedDatabaseDSNFileOverride(t *testing.T) {
 	}
 	if got := (RuntimeDocument{Values: v}).DatabaseDSN(); got != "postgres://test@127.0.0.1/test?sslmode=disable" {
 		t.Fatalf("removed environment override changed database DSN to %q", got)
+	}
+}
+
+func TestRuntimeValidatesProxyRealIPConfiguration(t *testing.T) {
+	v := map[string]any{
+		"configVersion": float64(1),
+		"database":      map[string]any{"dsn": "postgres://test@127.0.0.1/test?sslmode=disable"},
+		"proxy": map[string]any{
+			"realIP": map[string]any{
+				"header":       "CF-Connecting-IP",
+				"trustedCIDRs": []any{"172.64.0.0/13", "2400:cb00::/32"},
+				"recursive":    true,
+			},
+		},
+	}
+	if err := applyRuntimeDefaults(v); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateRuntime(v); err != nil {
+		t.Fatalf("valid proxy.realIP rejected: %v", err)
+	}
+
+	badCIDR := map[string]any{
+		"configVersion": float64(1),
+		"database":      map[string]any{"dsn": "postgres://test@127.0.0.1/test?sslmode=disable"},
+		"proxy": map[string]any{
+			"realIP": map[string]any{
+				"trustedCIDRs": []any{"not-a-cidr"},
+			},
+		},
+	}
+	if err := applyRuntimeDefaults(badCIDR); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateRuntime(badCIDR); err == nil {
+		t.Fatal("validateRuntime accepted invalid proxy.realIP.trustedCIDRs")
+	}
+
+	badHeader := map[string]any{
+		"configVersion": float64(1),
+		"database":      map[string]any{"dsn": "postgres://test@127.0.0.1/test?sslmode=disable"},
+		"proxy": map[string]any{
+			"realIP": map[string]any{
+				"header": "Invalid Header",
+			},
+		},
+	}
+	if err := applyRuntimeDefaults(badHeader); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateRuntime(badHeader); err == nil {
+		t.Fatal("validateRuntime accepted invalid proxy.realIP.header")
 	}
 }

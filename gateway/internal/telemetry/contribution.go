@@ -109,7 +109,7 @@ type Aggregator struct {
 	mu                   sync.Mutex
 	values               map[string]Contribution
 	segments             map[string]string
-	evicted              map[string]bool
+	evicted              map[string]int64
 	dirty                map[string]Contribution
 	versions             map[string]uint64
 	nextRetry            time.Time
@@ -155,7 +155,7 @@ func NewAggregatorWithUserAgent(store ContributionStore, nodeID string, enabled 
 func NewAggregatorWithSettings(store ContributionStore, nodeID string, uaEnabled bool, uaCacheSize int, includeCurrentPeriod bool) *Aggregator {
 	return &Aggregator{
 		store: store, nodeID: nodeID, processID: uuid.NewString(),
-		values: map[string]Contribution{}, segments: map[string]string{}, evicted: map[string]bool{},
+		values: map[string]Contribution{}, segments: map[string]string{}, evicted: map[string]int64{},
 		dirty: map[string]Contribution{}, versions: map[string]uint64{},
 		ua:                   newUserAgentClassifier(uaEnabled, uaCacheSize),
 		includeCurrentPeriod: includeCurrentPeriod, lateWindow: 20 * time.Minute, maxDirtyBuckets: 10000,
@@ -210,7 +210,7 @@ func (a *Aggregator) applyAggregation(ctx context.Context, events []AggregationE
 			key := a.segments[base]
 			if key == "" {
 				segment := a.processID
-				if a.evicted[base] {
+				if _, wasEvicted := a.evicted[base]; wasEvicted {
 					segment = uuid.NewString()
 				}
 				key = base + "\x00" + segment
@@ -404,8 +404,30 @@ func (a *Aggregator) evictFinalizedLocked(now time.Time) {
 		}
 		base := value.Host + "\x00" + strconv.Itoa(value.Cycle) + "\x00" + strconv.FormatInt(value.Period, 10)
 		delete(a.values, key)
+		delete(a.versions, key)
 		delete(a.segments, base)
-		a.evicted[base] = true
+		a.evicted[base] = now.Unix()
+	}
+	evictedCutoff := now.Add(-24 * time.Hour).Unix()
+	for base, evictedAt := range a.evicted {
+		if evictedAt < evictedCutoff {
+			delete(a.evicted, base)
+		}
+	}
+	maxEvicted := a.maxDirtyBuckets * 4
+	if maxEvicted < 4096 {
+		maxEvicted = 4096
+	}
+	if len(a.evicted) > maxEvicted {
+		recentCutoff := now.Add(-a.lateWindow).Unix()
+		for base, evictedAt := range a.evicted {
+			if evictedAt < recentCutoff {
+				delete(a.evicted, base)
+			}
+		}
+		if len(a.evicted) > maxEvicted {
+			clear(a.evicted)
+		}
 	}
 }
 
@@ -433,8 +455,9 @@ func (a *Aggregator) dropOldestDirtyLocked() {
 		base := value.Host + "\x00" + strconv.Itoa(value.Cycle) + "\x00" + strconv.FormatInt(value.Period, 10)
 		delete(a.dirty, oldestKey)
 		delete(a.values, oldestKey)
+		delete(a.versions, oldestKey)
 		delete(a.segments, base)
-		a.evicted[base] = true
+		a.evicted[base] = time.Now().UTC().Unix()
 	}
 }
 

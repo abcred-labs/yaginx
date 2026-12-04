@@ -283,6 +283,42 @@ func (p *Postgres) PruneTelemetry(ctx context.Context, now time.Time, contributi
 	return err
 }
 
+const (
+	// Fixed 64-bit advisory lock keys for cluster-wide retention jobs.
+	// Using explicit constants avoids PostgreSQL version-dependent hash drift.
+	RetentionTelemetryLockKey       int64 = 6431500123034371921
+	RetentionConfigEventsLockKey    int64 = 6431500123034371922
+	RetentionAccountSessionsLockKey int64 = 6431500123034371923
+)
+
+// TryWithAdvisoryLock attempts to acquire a session-level PostgreSQL advisory
+// lock on a dedicated pool connection and runs fn while holding it. If another
+// node already holds the lock, it returns (false, nil) immediately.
+func (p *Postgres) TryWithAdvisoryLock(ctx context.Context, lockKey int64, fn func(context.Context) error) (bool, error) {
+	conn, err := p.pool.Acquire(ctx)
+	if err != nil {
+		return false, err
+	}
+	var locked bool
+	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", lockKey).Scan(&locked); err != nil {
+		conn.Release()
+		return false, err
+	}
+	if !locked {
+		conn.Release()
+		return false, nil
+	}
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := conn.Exec(unlockCtx, "SELECT pg_advisory_unlock($1)", lockKey); err != nil {
+			_ = conn.Conn().Close(unlockCtx)
+		}
+		conn.Release()
+	}()
+	return true, fn(ctx)
+}
+
 // PruneTelemetryWithStats is PruneTelemetry with deletion and blocked-row
 // counts for retention observability.
 func (p *Postgres) PruneTelemetryWithStats(ctx context.Context, now time.Time, contributionRetention, monitorInfoRetention time.Duration, trafficDays, reportDays, historyHours, batchSize int) (RetentionStats, error) {
@@ -328,9 +364,6 @@ func (p *Postgres) PruneTelemetryWithStats(ctx context.Context, now time.Time, c
 			}
 		}
 	}
-	if err := p.vacuumRetentionTables(ctx, stats.Deleted); err != nil {
-		return stats, err
-	}
 	if err := p.pool.QueryRow(ctx, `SELECT count(*)
 		FROM gateway_traffic_contribution c
 		WHERE c.period < $1
@@ -346,48 +379,6 @@ func (p *Postgres) PruneTelemetryWithStats(ctx context.Context, now time.Time, c
 		return stats, fmt.Errorf("count blocked contribution retention rows: %w", err)
 	}
 	return stats, nil
-}
-
-// vacuumRetentionTables refreshes planner statistics and makes deleted pages
-// reusable without requiring a long-lived VACUUM FULL lock. The table names
-// are fixed so the maintenance query cannot be influenced by configuration.
-func (p *Postgres) vacuumRetentionTables(ctx context.Context, deleted map[string]int64) error {
-	for _, table := range []string{
-		"gateway_traffic_contribution", "resource_monitor_info", "request_history", "host_traffic", "resource_report",
-	} {
-		if deleted[table] <= 0 {
-			continue
-		}
-		conn, err := p.pool.Acquire(ctx)
-		if err != nil {
-			return fmt.Errorf("acquire connection to vacuum %s after retention: %w", table, err)
-		}
-		var previousTimeout string
-		if err := conn.QueryRow(ctx, "SHOW statement_timeout").Scan(&previousTimeout); err != nil {
-			conn.Release()
-			return fmt.Errorf("read statement timeout before vacuum %s: %w", table, err)
-		}
-		if _, err := conn.Exec(ctx, "SELECT set_config('statement_timeout','0',false)"); err != nil {
-			conn.Release()
-			return fmt.Errorf("disable statement timeout for vacuum %s: %w", table, err)
-		}
-		_, vacuumErr := conn.Exec(ctx, "VACUUM (ANALYZE) "+table)
-		resetCtx := context.Background()
-		_, resetErr := conn.Exec(resetCtx, "SELECT set_config('statement_timeout',$1,false)", previousTimeout)
-		if resetErr != nil {
-			_ = conn.Conn().Close(resetCtx)
-			conn.Release()
-			if vacuumErr != nil {
-				return fmt.Errorf("vacuum %s after retention: %w (also failed to restore statement timeout: %v)", table, vacuumErr, resetErr)
-			}
-			return fmt.Errorf("restore statement timeout after vacuum %s: %w", table, resetErr)
-		}
-		conn.Release()
-		if vacuumErr != nil {
-			return fmt.Errorf("vacuum %s after retention: %w", table, vacuumErr)
-		}
-	}
-	return nil
 }
 
 // ResetTrafficStatistics clears only derived and raw traffic statistics for a
@@ -515,9 +506,6 @@ func (p *Postgres) PruneReportCyclesWithStats(ctx context.Context, now time.Time
 				break
 			}
 		}
-	}
-	if err := p.vacuumRetentionTables(ctx, deleted); err != nil {
-		return deleted, err
 	}
 	return deleted, nil
 }
@@ -1184,28 +1172,41 @@ func (p *Postgres) FlushRequestHistory(ctx context.Context, events []telemetry.E
 		return err
 	}
 	defer tx.Rollback(ctx)
+	batch := &pgx.Batch{}
 	for _, event := range events {
 		host := strings.TrimSpace(strings.Split(event.Host, ":")[0])
 		if host == "" {
 			continue
 		}
-		var requestID int64
+		var requestID any
 		if p.requestID != nil {
-			requestID, err = p.requestID()
-		} else {
-			err = tx.QueryRow(ctx, "SELECT nextval('gateway_request_history_id_seq')").Scan(&requestID)
+			id, err := p.requestID()
+			if err != nil {
+				return err
+			}
+			requestID = id
 		}
-		if err != nil {
+		if err := queueRequestHistoryInsert(batch, requestID, event, host); err != nil {
 			return err
 		}
-		if err := insertRequestHistory(ctx, tx, requestID, event, host); err != nil {
+	}
+	if batch.Len() == 0 {
+		return nil
+	}
+	results := tx.SendBatch(ctx, batch)
+	for range batch.Len() {
+		if _, err := results.Exec(); err != nil {
+			_ = results.Close()
 			return err
 		}
+	}
+	if err := results.Close(); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }
 
-func insertRequestHistory(ctx context.Context, tx pgx.Tx, requestID int64, event telemetry.Event, host string) error {
+func queueRequestHistoryInsert(batch *pgx.Batch, requestID any, event telemetry.Event, host string) error {
 	requestHeaders, err := json.Marshal(headerMap(event.RequestHeaders))
 	if err != nil {
 		return fmt.Errorf("encode request headers: %w", err)
@@ -1252,8 +1253,8 @@ func insertRequestHistory(ctx context.Context, tx pgx.Tx, requestID int64, event
 	if info.ParseStatus == "parsed" {
 		isBot = info.IsBot
 	}
-	_, err = tx.Exec(ctx, "INSERT INTO request_history(id,request_time,request_ts,duration_ms,client_ip,method,scheme,host,path,query_string,url,protocol,status_code,user_agent,user_agent_browser,user_agent_browser_version,user_agent_browser_major,user_agent_os,user_agent_os_version,user_agent_os_major,user_agent_device_type,user_agent_device_brand,user_agent_device_model,user_agent_is_bot,user_agent_bot_name,user_agent_parse_status,proxy_stage,exception_stage,forwarder_error,request_headers,response_headers,request_body_base64,response_body_base64,request_content_type,response_content_type,request_body_truncated,response_body_truncated,exception_type,exception_message,exception_stack_trace,upstream_status_code,status_source,error_category,blacklist_scope,blacklist_rule_id,blacklist_cidr,trace_id) VALUES($1,$2,$3,$4,NULLIF($5,''),NULLIF($6,''),NULLIF($7,''),$8,NULLIF($9,''),NULLIF($10,''),NULLIF($11,''),NULLIF($12,''),$13,NULLIF($14,''),NULLIF($15,''),NULLIF($16,''),NULLIF($17,''),NULLIF($18,''),NULLIF($19,''),NULLIF($20,''),NULLIF($21,''),NULLIF($22,''),NULLIF($23,''),$24,$25,NULLIF($26,''),$27,NULLIF($28,''),NULLIF($29,''),$30::jsonb,$31::jsonb,NULLIF($32,''),NULLIF($33,''),NULLIF($34,''),NULLIF($35,''),$36,$37,NULLIF($38,''),NULLIF($39,''),NULLIF($40,''),$41,NULLIF($42,''),NULLIF($43,''),NULLIF($44,''),$45,NULLIF($46,'')::cidr,NULLIF($47,''))", requestID, event.At, event.At.UTC().UnixMilli(), event.DurationMS, event.ClientIP, event.Method, event.Scheme, host, event.Path, redactedQuery, requestURL(redactedEvent), event.Protocol, historyStatus, event.UserAgent, info.BrowserName, info.BrowserVersion, info.BrowserMajor, info.OSName, info.OSVersion, info.OSMajor, info.DeviceType, info.DeviceBrand, info.DeviceModel, isBot, info.BotName, info.ParseStatus, proxyStage, event.ExceptionStage, event.ForwarderError, requestHeaders, responseHeaders, requestBody, responseBody, event.RequestContentType, event.ResponseContentType, requestTruncated, responseTruncated, event.ExceptionType, event.ExceptionMessage, event.ExceptionStackTrace, upstream, statusSource, event.ErrorCategory, event.BlacklistScope, blacklistRule, event.BlacklistCIDR, event.TraceID)
-	return err
+	batch.Queue("INSERT INTO request_history(id,request_time,request_ts,duration_ms,client_ip,method,scheme,host,path,query_string,url,protocol,status_code,user_agent,user_agent_browser,user_agent_browser_version,user_agent_browser_major,user_agent_os,user_agent_os_version,user_agent_os_major,user_agent_device_type,user_agent_device_brand,user_agent_device_model,user_agent_is_bot,user_agent_bot_name,user_agent_parse_status,proxy_stage,exception_stage,forwarder_error,request_headers,response_headers,request_body_base64,response_body_base64,request_content_type,response_content_type,request_body_truncated,response_body_truncated,exception_type,exception_message,exception_stack_trace,upstream_status_code,status_source,error_category,blacklist_scope,blacklist_rule_id,blacklist_cidr,trace_id) VALUES(COALESCE($1::bigint, nextval('gateway_request_history_id_seq')),$2,$3,$4,NULLIF($5,''),NULLIF($6,''),NULLIF($7,''),$8,NULLIF($9,''),NULLIF($10,''),NULLIF($11,''),NULLIF($12,''),$13,NULLIF($14,''),NULLIF($15,''),NULLIF($16,''),NULLIF($17,''),NULLIF($18,''),NULLIF($19,''),NULLIF($20,''),NULLIF($21,''),NULLIF($22,''),NULLIF($23,''),$24,$25,NULLIF($26,''),$27,NULLIF($28,''),NULLIF($29,''),$30::jsonb,$31::jsonb,NULLIF($32,''),NULLIF($33,''),NULLIF($34,''),NULLIF($35,''),$36,$37,NULLIF($38,''),NULLIF($39,''),NULLIF($40,''),$41,NULLIF($42,''),NULLIF($43,''),NULLIF($44,''),$45,NULLIF($46,'')::cidr,NULLIF($47,''))", requestID, event.At, event.At.UTC().UnixMilli(), event.DurationMS, event.ClientIP, event.Method, event.Scheme, host, event.Path, redactedQuery, requestURL(redactedEvent), event.Protocol, historyStatus, event.UserAgent, info.BrowserName, info.BrowserVersion, info.BrowserMajor, info.OSName, info.OSVersion, info.OSMajor, info.DeviceType, info.DeviceBrand, info.DeviceModel, isBot, info.BotName, info.ParseStatus, proxyStage, event.ExceptionStage, event.ForwarderError, requestHeaders, responseHeaders, requestBody, responseBody, event.RequestContentType, event.ResponseContentType, requestTruncated, responseTruncated, event.ExceptionType, event.ExceptionMessage, event.ExceptionStackTrace, upstream, statusSource, event.ErrorCategory, event.BlacklistScope, blacklistRule, event.BlacklistCIDR, event.TraceID)
+	return nil
 }
 
 func headerMap(value map[string][]string) map[string][]string {

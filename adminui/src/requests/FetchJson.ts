@@ -132,9 +132,17 @@ async function performRequest<T>({
         // 续签也失败了：会话确实失效，清掉本地 token 并强制退回登录页，
         // 避免用户停留在一个已经失效、但界面上看起来仍"已登录"的页面上。
         useAccessStore.getState().emptyToken();
-        if (typeof window !== "undefined" && window.location.pathname !== "/login") {
-          const redirect = buildLoginRedirectPath(window.location.pathname, window.location.search);
-          window.location.assign(`/login?redirect=${encodeURIComponent(redirect)}`);
+        if (typeof window !== "undefined") {
+          const rawHash = window.location.hash.replace(/^#/, "");
+          const queryIdx = rawHash.indexOf("?");
+          const rawPath = (queryIdx >= 0 ? rawHash.slice(0, queryIdx) : rawHash) || "/";
+          const normalizedPath = ("/" + rawPath.replace(/^\/+/, "")).replace(/\/+$/, "") || "/";
+          const currentSearch = queryIdx >= 0 ? rawHash.slice(queryIdx) : "";
+          const normalizedWindowPath = window.location.pathname.replace(/\/+$/, "") || "/";
+          if (normalizedPath !== "/login" && normalizedWindowPath !== "/login") {
+            const redirect = buildLoginRedirectPath(normalizedPath, currentSearch);
+            window.location.hash = `#/login?redirect=${encodeURIComponent(redirect)}`;
+          }
         }
         return resp;
       }

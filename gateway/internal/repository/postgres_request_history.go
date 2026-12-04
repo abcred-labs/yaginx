@@ -30,27 +30,38 @@ func (p *Postgres) Flush(ctx context.Context, events []telemetry.Event) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	batch := &pgx.Batch{}
 	for _, event := range events {
 		host := strings.TrimSpace(strings.Split(event.Host, ":")[0])
 		if host == "" {
 			continue
 		}
 		period := event.At.UTC().Truncate(time.Hour).Unix()
-		if _, err := tx.Exec(ctx, "INSERT INTO host_traffic(host_name,period,request_counts,inbound_bytes,outbound_bytes) VALUES($1,$2,1,$3,$4) ON CONFLICT(host_name,period) DO UPDATE SET request_counts=host_traffic.request_counts+1,inbound_bytes=host_traffic.inbound_bytes+excluded.inbound_bytes,outbound_bytes=host_traffic.outbound_bytes+excluded.outbound_bytes", host, period, event.Inbound, event.Outbound); err != nil {
-			return err
-		}
-		var requestID int64
+		batch.Queue("INSERT INTO host_traffic(host_name,period,request_counts,inbound_bytes,outbound_bytes) VALUES($1,$2,1,$3,$4) ON CONFLICT(host_name,period) DO UPDATE SET request_counts=host_traffic.request_counts+1,inbound_bytes=host_traffic.inbound_bytes+excluded.inbound_bytes,outbound_bytes=host_traffic.outbound_bytes+excluded.outbound_bytes", host, period, event.Inbound, event.Outbound)
+		var requestID any
 		if p.requestID != nil {
-			requestID, err = p.requestID()
+			id, err := p.requestID()
 			if err != nil {
 				return err
 			}
-		} else if err := tx.QueryRow(ctx, "SELECT nextval('gateway_request_history_id_seq')").Scan(&requestID); err != nil {
+			requestID = id
+		}
+		if err := queueRequestHistoryInsert(batch, requestID, event, host); err != nil {
 			return err
 		}
-		if err := insertRequestHistory(ctx, tx, requestID, event, host); err != nil {
+	}
+	if batch.Len() == 0 {
+		return nil
+	}
+	results := tx.SendBatch(ctx, batch)
+	for range batch.Len() {
+		if _, err := results.Exec(); err != nil {
+			_ = results.Close()
 			return err
 		}
+	}
+	if err := results.Close(); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }
@@ -73,9 +84,8 @@ func requestURL(event telemetry.Event) string {
 	return scheme + "://" + event.Host + path
 }
 
-// ListRequestHistoryPage treats the timestamp inputs as Unix seconds but uses
-// request_time for filtering, providing one coherent timeline for stored
-// request events.
+// SearchRequestHistory treats the timestamp inputs as Unix seconds and converts
+// them to Unix milliseconds to filter and sort on indexed request_ts.
 func (p *Postgres) SearchRequestHistory(ctx context.Context, input management.RequestHistorySearchQuery) (management.RequestHistoryPage, error) {
 	page, err := management.NormalizePageRequest(input.PageRequest)
 	if err != nil {
@@ -109,10 +119,10 @@ func (p *Postgres) SearchRequestHistory(ctx context.Context, input management.Re
 		where = append(where, fmt.Sprintf(condition, len(args)-1, len(args)))
 	}
 	if input.From != nil && *input.From > 0 {
-		add("request_time >= to_timestamp($%d)", int64(*input.From))
+		add("request_ts >= $%d", int64(*input.From)*1000)
 	}
 	if input.To != nil && *input.To > 0 {
-		add("request_time <= to_timestamp($%d)", int64(*input.To))
+		add("request_ts <= $%d", int64(*input.To)*1000+999)
 	}
 	if input.WebsiteID != nil && *input.WebsiteID > 0 {
 		add("EXISTS (SELECT 1 FROM website w WHERE w.id = $%d AND (COALESCE(w.hosts, '[]'::jsonb) ? request_history.host OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(w.specifications->'hostBindings', '[]'::jsonb)) binding WHERE lower(COALESCE(binding->>'hostname', '')) = lower(request_history.host))) )", int64(*input.WebsiteID))
@@ -172,7 +182,7 @@ func (p *Postgres) SearchRequestHistory(ctx context.Context, input management.Re
 		return management.RequestHistoryPage{}, err
 	}
 	args = append(args, paging.PageSize, offset)
-	rows, err := p.pool.Query(ctx, "SELECT id,request_time,duration_ms,COALESCE(client_ip,''),COALESCE(method,''),COALESCE(host,''),COALESCE(path,''),status_code,upstream_status_code,COALESCE(status_source,''),COALESCE(error_category,''),COALESCE(error_code,''),COALESCE(blacklist_scope,''),COALESCE(blacklist_rule_id,0),COALESCE(blacklist_cidr::text,''),COALESCE(user_agent,''),COALESCE(user_agent_browser,''),COALESCE(user_agent_browser_version,''),COALESCE(user_agent_browser_major,''),COALESCE(user_agent_os,''),COALESCE(user_agent_os_version,''),COALESCE(user_agent_os_major,''),COALESCE(user_agent_device_type,''),COALESCE(user_agent_device_brand,''),COALESCE(user_agent_device_model,''),user_agent_is_bot,COALESCE(user_agent_bot_name,''),COALESCE(user_agent_parse_status,''),COALESCE(proxy_stage,''),COALESCE(exception_stage,''),COALESCE(forwarder_error,''),COALESCE(exception_type,''),COALESCE(trace_id,'') FROM request_history WHERE "+filter+" ORDER BY request_time DESC,id DESC LIMIT $"+strconv.Itoa(len(args)-1)+" OFFSET $"+strconv.Itoa(len(args)), args...)
+	rows, err := p.pool.Query(ctx, "SELECT id,request_time,duration_ms,COALESCE(client_ip,''),COALESCE(method,''),COALESCE(host,''),COALESCE(path,''),status_code,upstream_status_code,COALESCE(status_source,''),COALESCE(error_category,''),COALESCE(error_code,''),COALESCE(blacklist_scope,''),COALESCE(blacklist_rule_id,0),COALESCE(blacklist_cidr::text,''),COALESCE(user_agent,''),COALESCE(user_agent_browser,''),COALESCE(user_agent_browser_version,''),COALESCE(user_agent_browser_major,''),COALESCE(user_agent_os,''),COALESCE(user_agent_os_version,''),COALESCE(user_agent_os_major,''),COALESCE(user_agent_device_type,''),COALESCE(user_agent_device_brand,''),COALESCE(user_agent_device_model,''),user_agent_is_bot,COALESCE(user_agent_bot_name,''),COALESCE(user_agent_parse_status,''),COALESCE(proxy_stage,''),COALESCE(exception_stage,''),COALESCE(forwarder_error,''),COALESCE(exception_type,''),COALESCE(trace_id,'') FROM request_history WHERE "+filter+" ORDER BY request_ts DESC,id DESC LIMIT $"+strconv.Itoa(len(args)-1)+" OFFSET $"+strconv.Itoa(len(args)), args...)
 	if err != nil {
 		return management.RequestHistoryPage{}, err
 	}

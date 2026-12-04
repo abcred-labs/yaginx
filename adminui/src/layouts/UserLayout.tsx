@@ -5,6 +5,7 @@ import { Link, Navigate, Outlet, useLocation, useNavigate } from 'react-router-d
 import { ErrorBoundary } from 'react-error-boundary';
 import { IAuthContext, useAuth } from './RootAuthProvider';
 import Loading from '@/components/Loading';
+import ErrorFallback from '@/components/ErrorFallback';
 import MenuIcon from '@/ui/menuIcons';
 import SidebarAccount from './SidebarAccount';
 import AppTopbar from './AppTopbar';
@@ -12,20 +13,6 @@ import { PageMetaProvider } from './PageMeta';
 import { IMenuLink, menus } from '@/router/menu';
 import { persistSidebarCollapsed, readSidebarCollapsed } from './sidebarPreference';
 import { buildLoginRedirectPath } from '@/utils/safeRedirect';
-
-const ErrorFallback = ({ error, resetErrorBoundary }: any) => (
-  <div className="mx-auto flex max-w-md flex-col items-center gap-3 py-16 text-center" role="alert">
-    <span className="text-xs font-medium tracking-wide text-destructive">连接中断</span>
-    <h2 className="text-lg font-semibold">此页面暂时无法加载</h2>
-    <p className="text-sm text-muted-foreground">{error?.message || '请检查网络或服务状态后重新加载。'}</p>
-    <button
-      className="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground hover:opacity-90"
-      onClick={resetErrorBoundary}
-    >
-      重新加载
-    </button>
-  </div>
-);
 
 const toLeaf = (item: IMenuLink, parentPath = ''): MenuItemType => {
   const targetPath = item.path.startsWith('/') ? item.path : `${parentPath}/${item.path}`;

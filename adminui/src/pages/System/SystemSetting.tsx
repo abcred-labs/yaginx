@@ -49,15 +49,74 @@ const statusVariant: Record<GatewayNode['status'], 'success' | 'warning' | 'dest
   disabled: 'destructive',
 };
 
-const DEFAULT_CIDRS = ['127.0.0.1/32', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10'];
+const DEFAULT_CIDRS = ['127.0.0.1/32', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '::1/128', 'fc00::/7'];
+
+const CLOUDFLARE_CIDRS = [
+  '173.245.48.0/20',
+  '103.21.244.0/22',
+  '103.22.200.0/22',
+  '103.31.4.0/22',
+  '141.101.64.0/18',
+  '108.162.192.0/18',
+  '190.93.240.0/20',
+  '188.114.96.0/20',
+  '197.234.240.0/22',
+  '198.41.128.0/17',
+  '162.158.0.0/15',
+  '104.16.0.0/13',
+  '104.24.0.0/14',
+  '172.64.0.0/13',
+  '131.0.72.0/22',
+  '2400:cb00::/32',
+  '2606:4700::/32',
+  '2803:f800::/32',
+  '2405:b500::/32',
+  '2405:8100::/32',
+  '2a06:98c0::/29',
+  '2c0f:f248::/32',
+];
+
+const validIPv4 = (address: string): boolean => {
+  const octets = address.split('.');
+  return octets.length === 4 && octets.every(item => /^\d+$/.test(item) && Number(item) <= 255);
+};
+
+const validIPv6 = (address: string): boolean => {
+  if (!address.includes(':') || !/^[0-9a-fA-F:.]+$/.test(address)) return false;
+  const doubleColonParts = address.split('::');
+  if (doubleColonParts.length > 2) return false;
+  const parseGroups = (part: string, allowEmbeddedIPv4: boolean): number | null => {
+    if (!part) return 0;
+    const segments = part.split(':');
+    let count = 0;
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      if (!seg) return null;
+      if (seg.includes('.')) {
+        if (!allowEmbeddedIPv4 || i !== segments.length - 1 || !validIPv4(seg)) return null;
+        count += 2;
+      } else if (/^[0-9a-fA-F]{1,4}$/.test(seg)) {
+        count += 1;
+      } else {
+        return null;
+      }
+    }
+    return count;
+  };
+  if (doubleColonParts.length === 1) {
+    return parseGroups(doubleColonParts[0], true) === 8;
+  }
+  const left = parseGroups(doubleColonParts[0], false);
+  const right = parseGroups(doubleColonParts[1], true);
+  return left !== null && right !== null && left + right < 8;
+};
 
 const validCIDR = (value: string): boolean => {
   const [address, prefix, extra] = value.trim().split('/');
   if (!address || !prefix || extra !== undefined || !/^\d+$/.test(prefix)) return false;
   const bits = Number(prefix);
-  const octets = address.split('.');
-  if (octets.length === 4 && octets.every(item => /^\d+$/.test(item) && Number(item) <= 255)) return bits <= 32;
-  return address.includes(':') && bits <= 128;
+  if (validIPv4(address)) return bits <= 32;
+  return validIPv6(address) && bits <= 128;
 };
 
 type FormValues = Record<string, any>;
@@ -183,6 +242,9 @@ const RuntimeSettings: React.FC = () => {
     const emptyList = (path: string) => !(form.getValues(path) ?? []).length;
     if (emptyList('management.allowedCIDRs')) form.setValue('management.allowedCIDRs', effective);
     if (emptyList('listeners.proxyProtocol.trustedCIDRs')) form.setValue('listeners.proxyProtocol.trustedCIDRs', DEFAULT_CIDRS);
+    if (!form.getValues('proxy.realIP.header')) form.setValue('proxy.realIP.header', 'CF-Connecting-IP');
+    if (form.getValues('proxy.realIP.recursive') === undefined) form.setValue('proxy.realIP.recursive', true);
+    if (!Array.isArray(form.getValues('proxy.realIP.trustedCIDRs'))) form.setValue('proxy.realIP.trustedCIDRs', []);
   };
 
   useEffect(() => { void load(); }, []);
@@ -192,14 +254,26 @@ const RuntimeSettings: React.FC = () => {
     const values = clone(form.getValues());
     const cidrs = (values.management?.allowedCIDRs ?? []).map((cidr: string) => cidr.trim()).filter(Boolean);
     const trusted = (values.listeners?.proxyProtocol?.trustedCIDRs ?? []).map((cidr: string) => cidr.trim()).filter(Boolean);
+    const realIPTrusted = Array.from(new Set((values.proxy?.realIP?.trustedCIDRs ?? []).map((cidr: string) => cidr.trim()).filter(Boolean))) as string[];
+    const realIPHeader = String(values.proxy?.realIP?.header ?? '').trim() || 'CF-Connecting-IP';
+    const realIPRecursive = values.proxy?.realIP?.recursive ?? true;
     values.management = { ...values.management, allowedCIDRs: cidrs };
     values.listeners = { ...values.listeners, proxyProtocol: { ...values.listeners?.proxyProtocol, trustedCIDRs: trusted } };
+    values.proxy = { ...values.proxy, realIP: { header: realIPHeader, trustedCIDRs: realIPTrusted, recursive: Boolean(realIPRecursive) } };
     if (cidrs.length === 0 || cidrs.some((cidr: string) => !validCIDR(cidr))) {
       notifyError('请输入至少一个有效的管理 CIDR（每行一个）');
       return;
     }
     if (trusted.length === 0 || trusted.some((cidr: string) => !validCIDR(cidr))) {
       notifyError('请输入至少一个有效的 PROXY 信任网段 CIDR（每行一个）');
+      return;
+    }
+    if (/[\s:]/.test(realIPHeader)) {
+      notifyError('请输入有效的真实 IP 请求头名称（如 CF-Connecting-IP）');
+      return;
+    }
+    if (realIPTrusted.some((cidr: string) => !validCIDR(cidr))) {
+      notifyError('七层真实 IP 信任网段包含无效 CIDR（每行一个）');
       return;
     }
     await confirm({
@@ -228,6 +302,15 @@ const RuntimeSettings: React.FC = () => {
     const current: string[] = form.getValues('management.allowedCIDRs') ?? [];
     if (!current.includes(accessContext.clientIP + suffix)) {
       form.setValue('management.allowedCIDRs', [...current, accessContext.clientIP + suffix], { shouldDirty: true });
+    }
+  };
+
+  const fillCloudflareCIDRs = () => {
+    const current: string[] = (form.getValues('proxy.realIP.trustedCIDRs') ?? []).map((item: string) => item.trim()).filter(Boolean);
+    const merged = Array.from(new Set([...current, ...CLOUDFLARE_CIDRS]));
+    form.setValue('proxy.realIP.trustedCIDRs', merged, { shouldDirty: true });
+    if (!String(form.getValues('proxy.realIP.header') ?? '').trim()) {
+      form.setValue('proxy.realIP.header', 'CF-Connecting-IP', { shouldDirty: true });
     }
   };
 
@@ -329,6 +412,39 @@ const RuntimeSettings: React.FC = () => {
                   ) : null}
                 />
                 <CidrField control={control} name="listeners.proxyProtocol.trustedCIDRs" label="PROXY 信任网段（每行一个 CIDR）" rows={5} />
+                <div className="md:col-span-3 border-t pt-4">
+                  <div className={GRID}>
+                    <TextField
+                      control={control}
+                      name="proxy.realIP.header"
+                      label="真实 IP 请求头"
+                      placeholder="CF-Connecting-IP"
+                      extra="仅当直连来源命中下方信任网段时才读取该请求头（如 Cloudflare 的 CF-Connecting-IP）"
+                    />
+                    <SwitchField
+                      control={control}
+                      name="proxy.realIP.recursive"
+                      label="递归解析（跳过信任网段）"
+                    />
+                    <CidrField
+                      control={control}
+                      name="proxy.realIP.trustedCIDRs"
+                      label="七层代理 / CDN 真实 IP 信任网段（每行一个 CIDR，留空禁用）"
+                      rows={6}
+                      className="md:col-span-3"
+                      below={(
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <Button type="button" size="sm" variant="outline" onClick={fillCloudflareCIDRs}>
+                            填入 Cloudflare 官方网段
+                          </Button>
+                          <span className="text-sm text-muted-foreground">
+                            非信任来源（如灰云直连域名）会自动忽略伪造的请求头；命中时将自动修正发往上游的 X-Forwarded-For、黑白名单与请求日志 IP。
+                          </span>
+                        </div>
+                      )}
+                    />
+                  </div>
+                </div>
               </div>
             </TabsContent>
           </Tabs>

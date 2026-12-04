@@ -431,8 +431,16 @@ func (m *Metrics) UpdateQueue(queue string, depth int, dropped uint64) {
 func (m *Metrics) UpdateAggregator(stats telemetry.AggregatorStats) {
 	m.aggregatorBuckets.Set(float64(max(stats.Buckets, 0)))
 	m.aggregatorDirty.Set(float64(max(stats.DirtyBuckets, 0)))
-	m.aggregatorFailures.Add(float64(stats.PersistenceFailures - m.aggregatorFailureValue))
-	m.aggregatorFailureValue = stats.PersistenceFailures
+	m.memoryMu.Lock()
+	var delta uint64
+	if stats.PersistenceFailures > m.aggregatorFailureValue {
+		delta = stats.PersistenceFailures - m.aggregatorFailureValue
+		m.aggregatorFailureValue = stats.PersistenceFailures
+	}
+	m.memoryMu.Unlock()
+	if delta > 0 {
+		m.aggregatorFailures.Add(float64(delta))
+	}
 	m.aggregatorPersistTime.Set(stats.LastPersistDuration.Seconds())
 }
 
@@ -440,32 +448,44 @@ func (m *Metrics) UpdateQueueMetrics(queue string, depth, batchDepth int, reside
 	queue = metricQueue(queue)
 	m.memoryMu.Lock()
 	m.queueState[queue] = QueueSnapshot{Depth: int64(max(depth, 0)), BatchDepth: int64(max(batchDepth, 0)), Dropped: dropped}
-	m.memoryMu.Unlock()
-	m.queueDepth.WithLabelValues(queue).Set(float64(max(depth, 0)))
-	m.queueBatchDepth.WithLabelValues(queue).Set(float64(max(batchDepth, 0)))
-	if residentBytes < 0 {
-		residentBytes = 0
-	}
-	m.queueResidentBytes.WithLabelValues(queue).Set(float64(residentBytes))
 	var previous *uint64
 	if queue == "traffic" {
 		previous = &m.lastDroppedTraffic
 	} else {
 		previous = &m.lastDroppedHistory
 	}
+	var totalDelta uint64
 	if dropped > *previous {
-		m.queueDropped.WithLabelValues(queue, "total").Add(float64(dropped - *previous))
+		totalDelta = dropped - *previous
 		*previous = dropped
 	}
 	if _, ok := m.lastDropReasons[queue]; !ok {
 		m.lastDropReasons[queue] = map[telemetry.DropReason]uint64{}
 	}
+	var reasonDeltas map[telemetry.DropReason]uint64
 	for reason, value := range reasons {
-		previous := m.lastDropReasons[queue][reason]
-		if value > previous {
-			m.queueDropped.WithLabelValues(queue, string(reason)).Add(float64(value - previous))
+		prev := m.lastDropReasons[queue][reason]
+		if value > prev {
+			if reasonDeltas == nil {
+				reasonDeltas = make(map[telemetry.DropReason]uint64, len(reasons))
+			}
+			reasonDeltas[reason] = value - prev
 			m.lastDropReasons[queue][reason] = value
 		}
+	}
+	m.memoryMu.Unlock()
+
+	m.queueDepth.WithLabelValues(queue).Set(float64(max(depth, 0)))
+	m.queueBatchDepth.WithLabelValues(queue).Set(float64(max(batchDepth, 0)))
+	if residentBytes < 0 {
+		residentBytes = 0
+	}
+	m.queueResidentBytes.WithLabelValues(queue).Set(float64(residentBytes))
+	if totalDelta > 0 {
+		m.queueDropped.WithLabelValues(queue, "total").Add(float64(totalDelta))
+	}
+	for reason, delta := range reasonDeltas {
+		m.queueDropped.WithLabelValues(queue, string(reason)).Add(float64(delta))
 	}
 }
 

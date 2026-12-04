@@ -17,6 +17,9 @@ const (
 	issuerCertificateTimeout = 3 * time.Second
 	maxIssuerCertificateSize = 1 << 20
 	maxIssuerChainDepth      = 3
+	issuerCacheSuccessTTL    = 24 * time.Hour
+	issuerCacheErrorTTL      = 5 * time.Minute
+	issuerCacheMaxEntries    = 512
 )
 
 var issuerHTTPClient = &http.Client{
@@ -29,11 +32,15 @@ var issuerHTTPClient = &http.Client{
 type issuerCertificateFetcher func(context.Context, string) ([]byte, error)
 
 type issuerCacheEntry struct {
-	body []byte
-	err  error
+	body      []byte
+	err       error
+	expiresAt time.Time
 }
 
-var issuerCache sync.Map
+var (
+	issuerCacheMu sync.Mutex
+	issuerCache   = make(map[string]issuerCacheEntry)
+)
 
 // CompleteChain supplements a legacy leaf-only certificate with the issuer
 // named by its AIA extension. The database material is never changed.
@@ -124,13 +131,37 @@ func validateIssuerURL(rawURL string) error {
 }
 
 func fetchIssuerCertificate(ctx context.Context, rawURL string) ([]byte, error) {
-	if value, ok := issuerCache.Load(rawURL); ok {
-		entry := value.(issuerCacheEntry)
+	now := time.Now()
+	issuerCacheMu.Lock()
+	if entry, ok := issuerCache[rawURL]; ok && now.Before(entry.expiresAt) {
+		issuerCacheMu.Unlock()
 		return append([]byte(nil), entry.body...), entry.err
 	}
+	issuerCacheMu.Unlock()
+
 	body, err := fetchIssuerCertificateUncached(ctx, rawURL)
 	if ctx.Err() == nil {
-		issuerCache.Store(rawURL, issuerCacheEntry{body: append([]byte(nil), body...), err: err})
+		ttl := issuerCacheSuccessTTL
+		if err != nil {
+			ttl = issuerCacheErrorTTL
+		}
+		issuerCacheMu.Lock()
+		if len(issuerCache) >= issuerCacheMaxEntries {
+			for k, v := range issuerCache {
+				if !now.Before(v.expiresAt) {
+					delete(issuerCache, k)
+				}
+			}
+			if len(issuerCache) >= issuerCacheMaxEntries {
+				clear(issuerCache)
+			}
+		}
+		issuerCache[rawURL] = issuerCacheEntry{
+			body:      append([]byte(nil), body...),
+			err:       err,
+			expiresAt: time.Now().Add(ttl),
+		}
+		issuerCacheMu.Unlock()
 	}
 	return body, err
 }

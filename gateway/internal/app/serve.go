@@ -72,7 +72,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	for _, warning := range cfg.Warnings {
 		fmt.Fprintf(stderr, "configuration warning: %s\n", warning)
 	}
-	var acmeWorker *acme.Worker
+	var acmeWorker atomic.Pointer[acme.Worker]
 	logger := bootstrap.NewLogger(stdout, cfg.String("observability", "logLevel"), cfg.String("observability", "logFormat"))
 	identityValue, err := identity.LoadOrCreate(cfg.String("node", "identityFile"))
 	if err != nil {
@@ -263,7 +263,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		RecordSystemError: func(ctx context.Context, component, operation, severity, code string, err error) {
 			events.Record(ctx, component, operation, severity, code, err)
 		},
-		ACME: acmeTrigger{store: store, worker: func() *acme.Worker { return acmeWorker }},
+		ACME: acmeTrigger{store: store, worker: func() *acme.Worker { return acmeWorker.Load() }},
 	})
 	databaseHealthTimeout, err := cfg.Duration("database", "healthQueryTimeout")
 	if err != nil {
@@ -463,6 +463,9 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		}
 		materializer.Catchup(lifecycle)
 	}
+	queueCtx, queueCancel := context.WithCancel(context.Background())
+	defer queueCancel()
+	var queueWG sync.WaitGroup
 	trafficPolicy := telemetry.TrafficPolicy{Enabled: cfg.Bool("trafficAggregation", "enabled"), ExcludedPathPrefixes: cfg.Strings("trafficAggregation", "excludedPathPrefixes")}
 	if cfg.Bool("trafficAggregation", "enabled") {
 		telemetryQueue = telemetry.NewAggregationQueue(cfg.Int("trafficAggregation", "queueCapacity"), int64(cfg.Int("trafficAggregation", "maxQueueBytes")))
@@ -476,7 +479,11 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 				}
 			}
 		})
-		go telemetryQueue.Run(lifecycle, telemetryFlushInterval, cfg.Int("trafficAggregation", "batchSize"), telemetrySink)
+		queueWG.Add(1)
+		go func() {
+			defer queueWG.Done()
+			telemetryQueue.Run(queueCtx, telemetryFlushInterval, cfg.Int("trafficAggregation", "batchSize"), telemetrySink)
+		}()
 		if materializer != nil {
 			go materializer.Run(lifecycle)
 		}
@@ -498,7 +505,11 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	go retention.AccountSessions{Store: store, Logger: logger}.Run(lifecycle)
 	historyQueue := telemetry.NewQueueWithLimits(cfg.Int("requestHistory", "queueCapacity"), int64(cfg.Int("requestHistory", "maxQueueBytes")))
 	blacklistQueue := telemetry.NewQueue(10000)
-	go blacklistQueue.RunWithRetries(lifecycle, time.Second, 1000, telemetry.BlacklistHitSink{Store: store}, 3)
+	queueWG.Add(1)
+	go func() {
+		defer queueWG.Done()
+		blacklistQueue.RunWithRetries(queueCtx, time.Second, 1000, telemetry.BlacklistHitSink{Store: store}, 3)
+	}()
 	historyPolicy := telemetry.HistoryPolicy{
 		Enabled:              cfg.Bool("requestHistory", "enabled"),
 		AllMetadata:          cfg.String("requestHistory", "recordMode") == "AllMetadata",
@@ -526,7 +537,11 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		}
 	}
 	historyParser := telemetry.NewUserAgentParser(cfg.Bool("requestHistory", "enableUAParsing"), cfg.Int("requestHistory", "uaCacheSize"))
-	go historyQueue.RunWithRetries(lifecycle, historyFlushInterval, cfg.Int("requestHistory", "batchSize"), telemetry.HistorySink{Store: store, Parser: historyParser}, cfg.Int("requestHistory", "maxFlushRetryCount"))
+	queueWG.Add(1)
+	go func() {
+		defer queueWG.Done()
+		historyQueue.RunWithRetries(queueCtx, historyFlushInterval, cfg.Int("requestHistory", "batchSize"), telemetry.HistorySink{Store: store, Parser: historyParser}, cfg.Int("requestHistory", "maxFlushRetryCount"))
+	}()
 	go runMetricsMaintenance(lifecycle, pool, telemetryQueue, historyQueue, telemetryAggregator, metrics, events)
 	{
 		acmeScanInterval, e := cfg.Duration("acme", "scanIntervalMinimum")
@@ -566,13 +581,14 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		logger.Info("ACME key-value provider configured", "providerURL", keyValueBaseURL, "localServerEnabled", true)
 		provider := acme.KeyValueProvider{BaseURL: keyValueBaseURL, SetPath: cfg.String("acme", "keyValueSetPath"), GetPath: cfg.String("acme", "keyValueGetPath"), Client: &http.Client{Timeout: acmeKeyValueTimeout, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}}
 		business.ACMEChallenge = provider.Resolve
-		acmeWorker, e = acme.NewWorker(store, pool, identityValue.NodeID, acme.Settings{DirectoryURL: cfg.String("acme", "directoryURL"), Email: cfg.String("acme", "email"), ScanInterval: acmeScanInterval, RenewBefore: acmeRenewBefore, LockRetryBase: acmeLockRetry, LockRetryJitter: acmeLockJitter, TemporaryRetryMax: acmeTemporaryMaximum, Provider: provider, ObserveAttempt: metrics.ObserveACMEAttempt, ObserveLockConflict: metrics.ObserveACMELockConflict, RecordSystemError: func(operation, code string, err error) {
+		worker, e := acme.NewWorker(store, pool, identityValue.NodeID, acme.Settings{DirectoryURL: cfg.String("acme", "directoryURL"), Email: cfg.String("acme", "email"), ScanInterval: acmeScanInterval, RenewBefore: acmeRenewBefore, LockRetryBase: acmeLockRetry, LockRetryJitter: acmeLockJitter, TemporaryRetryMax: acmeTemporaryMaximum, Provider: provider, ObserveAttempt: metrics.ObserveACMEAttempt, ObserveLockConflict: metrics.ObserveACMELockConflict, RecordSystemError: func(operation, code string, err error) {
 			events.Record(lifecycle, "certificate", operation, "warning", code, err)
 		}}, logger)
 		if e != nil {
 			_ = adminServer.Shutdown(context.Background())
 			return failServe(stderr, e)
 		}
+		acmeWorker.Store(worker)
 	}
 	var reloadMu sync.Mutex
 	reload := func(_ int64) {
@@ -686,8 +702,8 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		Drain: running.Close,
 		Stop:  cancel,
 	}.Run(lifecycle)
-	if acmeWorker != nil {
-		go acmeWorker.Run(lifecycle)
+	if worker := acmeWorker.Load(); worker != nil {
+		go worker.Run(lifecycle)
 	}
 	logger.Info("gateway listeners started", "node", identityValue.NodeID, "management", adminAddress)
 	<-lifecycle.Done()
@@ -695,6 +711,16 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	defer shutdownCancel()
 	_ = adminServer.Shutdown(shutdownCtx)
 	_ = running.Close(shutdownCtx)
+	queueCancel()
+	drained := make(chan struct{})
+	go func() {
+		queueWG.Wait()
+		close(drained)
+	}()
+	select {
+	case <-drained:
+	case <-shutdownCtx.Done():
+	}
 	if restartRequested.Load() {
 		// yaginx.service uses Restart=on-failure, so this dedicated exit code
 		// turns a database-issued rolling restart request into a service restart.

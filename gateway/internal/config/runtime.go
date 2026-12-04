@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -250,6 +251,12 @@ func (r RuntimeDocument) Bool(sectionName, key string) bool {
 	value, _ := section(r.Values, sectionName)[key].(bool)
 	return value
 }
+func (r RuntimeDocument) BoolOrDefault(sectionName, key string, fallback bool) bool {
+	if value, ok := section(r.Values, sectionName)[key].(bool); ok {
+		return value
+	}
+	return fallback
+}
 func (r RuntimeDocument) Strings(sectionName, key string) []string {
 	raw, _ := section(r.Values, sectionName)[key].([]any)
 	out := make([]string, 0, len(raw))
@@ -275,7 +282,7 @@ func applyRuntimeDefaults(v map[string]any) error {
 		"management":         map[string]any{"allowedCIDRs": defaultCIDRs()},
 		"listeners":          map[string]any{"http3": map[string]any{"enabled": true, "maxIdleTimeout": "30s"}, "proxyProtocol": map[string]any{"headerTimeout": "30s", "trustedCIDRs": defaultCIDRs(), "requiredOnProxyListeners": true}},
 		"admin":              map[string]any{"basePath": "/", "uiDirectory": "/usr/share/yaginx/adminui", "apiBodyMaxBytes": float64(1048576), "indexCacheControl": "no-cache, no-store, must-revalidate", "hashedAssetCacheControl": "public, max-age=31536000, immutable"},
-		"proxy":              map[string]any{"activityTimeout": "5m", "responseHeaderTimeout": "30s", "maxConcurrentRequests": float64(256), "maxRequestBodyBytes": float64(0), "maxRequestHeaderBytes": float64(65536), "maxIdleConnections": float64(128), "maxIdleConnectionsPerHost": float64(16), "idleConnectionTimeout": "90s", "expectContinueTimeout": "1s", "ipBlacklistCIDRs": []any{}},
+		"proxy":              map[string]any{"activityTimeout": "5m", "responseHeaderTimeout": "30s", "maxConcurrentRequests": float64(256), "maxRequestBodyBytes": float64(0), "maxRequestHeaderBytes": float64(65536), "maxIdleConnections": float64(128), "maxIdleConnectionsPerHost": float64(16), "idleConnectionTimeout": "90s", "expectContinueTimeout": "1s", "realIP": map[string]any{"header": "CF-Connecting-IP", "trustedCIDRs": []any{}, "recursive": true}, "ipBlacklistCIDRs": []any{}},
 		"ipLookup":           map[string]any{"timeout": "3s"},
 		"configSync":         map[string]any{"channel": "yaginx_config_changed", "revisionPollInterval": "30s", "notifyDebounce": "100ms", "reconnectInitialBackoff": "250ms", "reconnectMaximumBackoff": "30s", "eventRetention": "24h", "inactiveNodeAfter": "168h", "incrementalBatchSize": float64(500)},
 		"acme":               map[string]any{"directoryURL": "https://acme-v02.api.letsencrypt.org/directory", "email": "operator@example.com", "keyType": "EC256", "challengeType": "http-01", "orderMode": "single-domain", "scanIntervalMinimum": "30s", "scanIntervalMaximum": "120s", "renewBefore": "360h", "lockRetryBase": "60s", "lockRetryJitterMaximum": "15s", "temporaryRetryMaximum": "6h", "keyValueEndpointURL": "", "keyValueSetPath": "/api/key_value/set", "keyValueGetPath": "/api/key_value/get", "keyValueRequestTimeout": "10s", "followRedirects": false},
@@ -448,6 +455,21 @@ func validateRuntime(v map[string]any) error {
 		parsed, err := url.ParseRequestURI(keyValueEndpointURL)
 		if err != nil || parsed.Scheme != "http" && parsed.Scheme != "https" || parsed.Host == "" {
 			return fmt.Errorf("acme.keyValueEndpointURL must be an absolute http(s) URL")
+		}
+	}
+	if realIP, ok := section(v, "proxy")["realIP"].(map[string]any); ok {
+		if rawHeader, exists := realIP["header"]; exists {
+			if header, _ := rawHeader.(string); strings.TrimSpace(header) == "" || strings.ContainsAny(header, " \t\r\n:") {
+				return fmt.Errorf("proxy.realIP.header must be a valid HTTP header name")
+			}
+		}
+		if rawCIDRs, ok := realIP["trustedCIDRs"].([]any); ok {
+			for _, item := range rawCIDRs {
+				raw, _ := item.(string)
+				if _, err := netip.ParsePrefix(strings.TrimSpace(raw)); err != nil {
+					return fmt.Errorf("proxy.realIP.trustedCIDRs contains invalid CIDR %q: %w", raw, err)
+				}
+			}
 		}
 	}
 	return nil
