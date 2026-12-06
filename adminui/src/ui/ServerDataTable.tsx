@@ -1,6 +1,6 @@
-import { DataTable } from '@modra/react';
+import { DataTable, type DataTableBulkActions, type DataTablePinFirstColumnOptions } from '@modra/react';
 import type { ColumnDef, ColumnFiltersState, PaginationState } from '@tanstack/react-table';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_PAGE_SIZE, IApiRspEnvelop, PAGE_SIZE_OPTIONS, Page } from '@/api/apiTypes';
 import { buildServerPageRequest } from './serverPageRequest';
 
@@ -15,8 +15,13 @@ export interface ServerDataTableProps<T, R = Record<string, unknown>> {
   reloadKey?: number;
   selectedRowKeys?: string[];
   onSelectedRowKeysChange?: (keys: string[]) => void;
+  isRowSelectable?: (row: T) => boolean;
   onPageDataChange?: (records: T[]) => void;
   emptyText?: React.ReactNode;
+  fillHeight?: boolean | 'parent' | 'viewport';
+  fillHeightOffset?: number;
+  pinFirstColumn?: boolean | DataTablePinFirstColumnOptions;
+  bulkActions?: DataTableBulkActions;
 }
 
 /** 表头过滤器的值按列 id 平铺进请求体，与旧 antd 表格的 filters 约定一致。 */
@@ -27,6 +32,8 @@ const PAGE_SIZE_NUMBERS = PAGE_SIZE_OPTIONS.map(Number);
 
 const ServerDataTable = <T, R = Record<string, unknown>>(props: ServerDataTableProps<T, R>) => {
   const { searchAction, filter, reloadKey, onPageDataChange } = props;
+  const onPageDataChangeRef = useRef(onPageDataChange);
+  onPageDataChangeRef.current = onPageDataChange;
   // DataTable 的 pageIndex 从 0 开始，API 从 1 开始，只在请求边界换算。
   const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: DEFAULT_PAGE_SIZE });
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
@@ -52,13 +59,13 @@ const ServerDataTable = <T, R = Record<string, unknown>>(props: ServerDataTableP
         if (cancelled || response.code !== 200) return;
         setRows(response.data.records);
         setTotal(response.data.paging.total);
-        onPageDataChange?.(response.data.records);
+        onPageDataChangeRef.current?.(response.data.records);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
     return () => { cancelled = true; };
-  }, [columnFilterRequest, filter, pagination.pageIndex, pagination.pageSize, reloadKey, searchAction, onPageDataChange]);
+  }, [columnFilterRequest, filter, pagination.pageIndex, pagination.pageSize, reloadKey, searchAction]);
 
   return (
     <DataTable
@@ -80,8 +87,13 @@ const ServerDataTable = <T, R = Record<string, unknown>>(props: ServerDataTableP
       showPagination
       pageSizeOptions={PAGE_SIZE_NUMBERS}
       enableRowSelection={Boolean(props.onSelectedRowKeysChange)}
+      isRowSelectable={props.isRowSelectable}
       selectedRowKeys={props.selectedRowKeys}
       onSelectedRowKeysChange={(keys) => props.onSelectedRowKeysChange?.(keys.map(String))}
+      fillHeight={props.fillHeight}
+      fillHeightOffset={props.fillHeightOffset}
+      pinFirstColumn={props.pinFirstColumn}
+      bulkActions={props.bulkActions}
     />
   );
 };

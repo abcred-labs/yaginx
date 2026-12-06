@@ -11,7 +11,8 @@ export const hostTrafficRangePresets = [
   { label: "近 30 分钟", value: "30m", minutes: 30 },
   { label: "近 1 小时", value: "1h", minutes: 60 },
   { label: "近 24 小时", value: "24h", minutes: 24 * 60 },
-  { label: "近 7 天", value: "7d", minutes: 7 * 24 * 60 }
+  { label: "近 7 天", value: "7d", minutes: 7 * 24 * 60 },
+  { label: "近 30 天", value: "30d", minutes: 30 * 24 * 60 }
 ] as const;
 
 const normalizeTimestamp = (value: string | null): number | null => {

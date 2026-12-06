@@ -4,12 +4,11 @@ import EChartPanel from "@/components/charts/EChartPanel";
 import { buildAnalyticsTrendOption } from "@/components/charts/analyticsTrend";
 import { formatBytes, formatNumber, formatPercent } from "@/utils/formatters";
 import { Badge, Button, Empty, Progress } from "@modra/react";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { hostDetailPath } from "@/utils/analyticsLinks";
 import { MonAlert, MonCard, MonStat, cx } from "@/ui/monParts";
 
-export interface DashboardPanelProps { range: number; selectedDomain?: string; refreshKey?: number; autoRefreshSeconds?: number; onLoadingChange?: (loading: boolean) => void; }
+export interface DashboardPanelProps { range: number; customWindow?: { from: number; to: number }; selectedDomain?: string; refreshKey?: number; autoRefreshSeconds?: number; onLoadingChange?: (loading: boolean) => void; }
 type FetchState<T> = { data?: T; loading: boolean; error?: string; stale?: boolean };
 
 const useIntervalRefresh = (refreshKey: number | undefined, intervalMs: number | undefined, load: () => void) => {
@@ -28,14 +27,15 @@ const useAnalytics = (props: DashboardPanelProps, sections: ("overview" | "domai
     controllerRef.current?.abort();
     const controller = new AbortController();
     controllerRef.current = controller;
-    const to = Math.floor(Date.now() / 1000);
+    const to = props.customWindow ? props.customWindow.to : Math.floor(Date.now() / 1000);
+    const from = props.customWindow ? props.customWindow.from : to - props.range;
     props.onLoadingChange?.(true);
     setState((current) => ({ ...current, loading: !current.data, error: undefined }));
-    getAnalyticsOverview({ from: to - props.range, to, domain: props.selectedDomain }, sections, { ignoreGlobalError: true, signal: controller.signal })
+    getAnalyticsOverview({ from, to, domain: props.selectedDomain }, sections, { ignoreGlobalError: true, signal: controller.signal })
       .then((response) => { if (controller.signal.aborted) return; const data = response.data ? overviewSection(response.data) : undefined; if (response.code === 200 && data) setState({ data, loading: false }); else setState((current) => ({ ...current, loading: false, error: "指标加载失败" })); })
       .catch(() => { if (!controller.signal.aborted) setState((current) => ({ ...current, loading: false, error: "指标加载失败，请检查网络连接" })); })
       .finally(() => { if (!controller.signal.aborted) props.onLoadingChange?.(false); });
-  }, [props.range, props.selectedDomain, props.onLoadingChange, JSON.stringify(sections)]);
+  }, [props.range, props.customWindow?.from, props.customWindow?.to, props.selectedDomain, props.onLoadingChange, JSON.stringify(sections)]);
   useEffect(() => {
     load();
     if (!props.autoRefreshSeconds) return;
@@ -92,10 +92,9 @@ export const TrafficTrendPanel: React.FC<DashboardPanelProps> = (props) => {
 
 export const TrafficBreakdownPanel: React.FC<DashboardPanelProps> = (props) => {
   const navigate = useNavigate();
-  const { data, loading, error } = useAnalytics(props, ["overview", "domains"]);
+  const { data, loading, error } = useAnalytics(props, ["overview"]);
   const status = data?.statusBreakdown ?? [];
   const errors = data?.errorBreakdown ?? [];
-  const domains = data?.topDomains ?? [];
   const openStatusHistory = (family: string) => {
     if (!data || !/^[1-6]xx$/i.test(family)) return;
     const query = new URLSearchParams({
@@ -106,7 +105,7 @@ export const TrafficBreakdownPanel: React.FC<DashboardPanelProps> = (props) => {
     if (props.selectedDomain) query.set("host", props.selectedDomain);
     navigate(`/monitor/requestHistory/list?${query.toString()}`);
   };
-  return <MonCard title="请求分布与异常" loading={loading}>{cardError(error)}<div className="grid grid-cols-1 gap-[14px] md:grid-cols-3">
+  return <MonCard title="请求分布与异常" loading={loading} extra={<Button variant="link" size="sm" onClick={() => navigate("/monitor/traffic/host-ranking")}>Host 排行 →</Button>}>{cardError(error)}<div className="grid grid-cols-1 gap-[14px] md:grid-cols-2">
     <div><span className={subLabel}>状态码分布</span><div className={chipList}>{status.length ? status.map(item => {
       const isStatusFamily = /^[1-6]xx$/i.test(item.type);
       const content = `${item.type} · ${formatNumber(item.value)}`;
@@ -116,7 +115,6 @@ export const TrafficBreakdownPanel: React.FC<DashboardPanelProps> = (props) => {
         : <Badge key={item.type} variant={variant}>{content}</Badge>;
     }) : <Empty description="暂无状态码" />}</div></div>
     <div><span className={subLabel}>错误分布</span><div className={chipList}>{errors.length ? errors.map(item => <button key={item.type} type="button" onClick={() => navigate(`/monitor/requestHistory/list?errorCode=${item.type}`)}><Badge variant="warning" className="cursor-pointer">{item.type} · {formatNumber(item.value)}</Badge></button>) : <Empty description="当前窗口无错误" />}</div></div>
-    <div><span className={subLabel}>Top 域名</span>{domains.slice(0, 5).map(domain => <button key={domain.domain} type="button" className="flex w-full items-center justify-between border-b border-border py-1.5 text-left text-sm text-primary hover:underline" onClick={() => navigate(hostDetailPath(domain.domain))}><span>{domain.domain}</span><span className="font-mono text-muted-foreground">{formatNumber(domain.requests)}</span></button>)}</div>
   </div></MonCard>;
 };
 

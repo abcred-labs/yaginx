@@ -12,7 +12,7 @@ const MODE_OPTIONS = [
 ];
 
 /**
- * 站点「请求跟踪」策略字段。必须渲染在 Modra `<Form {...form}>`（react-hook-form 上下文）内，
+ * 站点「记录策略」配置字段。必须渲染在 Modra `<Form {...form}>`（react-hook-form 上下文）内，
  * 字段路径为 requestHistory.mode / requestHistory.successSamplingRate。
  */
 export const RequestHistoryPolicyFields: React.FC = () => {
@@ -31,7 +31,7 @@ export const RequestHistoryPolicyFields: React.FC = () => {
           defaultValue="inherit"
           render={({ field }) => (
             <FormItem>
-              <FormLabel>跟踪模式</FormLabel>
+              <FormLabel>记录模式</FormLabel>
               <Select value={field.value ?? 'inherit'} onValueChange={field.onChange}>
                 <FormControl>
                   <SelectTrigger><SelectValue /></SelectTrigger>
@@ -80,7 +80,7 @@ export const RequestHistoryPolicyFields: React.FC = () => {
 };
 
 export const TabRequestHistory = {
-  label: '请求跟踪',
+  label: '记录策略',
   key: 'tabRequestHistory',
   forceRender: true,
   children: <RequestHistoryPolicyFields />,

@@ -125,7 +125,7 @@ export const MonDateTimeRange: React.FC<{
     clearable={clearable}
     dateFormat="yyyy-MM-dd"
     timeFormat="HH:mm"
-    value={value ? { from: value[0]?.toDate(), to: value[1]?.toDate() } : undefined}
+    value={value ? { from: value[0]?.toDate(), to: value[1]?.toDate() } : {}}
     presets={presets?.map((preset) => ({ label: preset.label, value: { from: preset.value[0].toDate(), to: preset.value[1].toDate() } }))}
     onValueChange={(next) => {
       if (!next || (!next.from && !next.to)) {

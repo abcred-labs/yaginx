@@ -1,10 +1,10 @@
 import {
-  Badge, BulkActionBar, Button, FilterBar, FilterField, Input, RowActions,
+  Badge, Button, FilterBar, FilterField, Input, RowActions,
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@modra/react';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Trash2 } from '@/ui/icons';
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { requireInt64String } from '@/api/identifier';
 import { websiteBatchDelete, websiteDelete, websiteSearch, type IWebsiteSearchRequest, type Website } from '@/api/website';
@@ -34,6 +34,7 @@ const List: React.FC = () => {
   const [draftFilters, setDraftFilters] = useState<FilterValues>(EMPTY_FILTERS);
   const [appliedFilters, setAppliedFilters] = useState<Record<string, unknown>>({});
   const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
+  const clearSelection = useCallback(() => setSelectedRowKeys([]), []);
   const reload = () => setReloadKey((value) => value + 1);
 
   const applyFilters = () => {
@@ -181,14 +182,6 @@ const List: React.FC = () => {
             </Select>
           </FilterField>
         </FilterBar>
-        {selectedRowKeys.length > 0 && (
-          <BulkActionBar
-            selectedCount={selectedRowKeys.length}
-            selectionLabel={(count) => `已选择 ${count} 个站点`}
-            onClearSelection={() => setSelectedRowKeys([])}
-            actions={[{ key: 'delete', label: '批量删除', icon: <Trash2 className="size-4" aria-hidden="true" />, destructive: true, onSelect: deleteSelected }]}
-          />
-        )}
         <ServerDataTable<Website>
           columns={columns}
           searchAction={searchWebsites}
@@ -197,6 +190,14 @@ const List: React.FC = () => {
           reloadKey={reloadKey}
           selectedRowKeys={selectedRowKeys}
           onSelectedRowKeysChange={setSelectedRowKeys}
+          onPageDataChange={clearSelection}
+          fillHeight="viewport"
+          fillHeightOffset={12}
+          pinFirstColumn={{ maxWidth: 280 }}
+          bulkActions={{
+            selectionLabel: (count) => `已选择 ${count} 个站点`,
+            actions: [{ key: 'delete', label: '批量删除', icon: <Trash2 className="size-4" aria-hidden="true" />, destructive: true, onSelect: deleteSelected }],
+          }}
         />
       </div>
     </WorkbenchPage>

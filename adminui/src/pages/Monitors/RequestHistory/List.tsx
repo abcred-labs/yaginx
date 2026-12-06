@@ -28,6 +28,7 @@ import {
   Empty,
   Input,
   InputNumber,
+  JsonBlock,
   Sheet,
   SheetContent,
   SheetDescription,
@@ -41,7 +42,7 @@ import {
 } from "@modra/react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Check, Copy, Download, MoreHorizontal, Search } from "@/ui/icons";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { formatBytes, formatNumber } from "@/utils/formatters";
 
@@ -162,21 +163,19 @@ const formatContentLengthValue = (value: string) => {
   return bytes < 1024 ? readable : `${readable} (${formatNumber(bytes)} B)`;
 };
 
-const formatLongJsonHeader = (value: string) => {
-  if (value.length <= 200) {
-    return null;
-  }
-
+const tryParseJsonObject = (value: string): unknown | null => {
   try {
     const parsed: unknown = JSON.parse(value);
     if (parsed === null || typeof parsed !== "object") {
       return null;
     }
-    return JSON.stringify(parsed, null, 2);
+    return parsed;
   } catch {
     return null;
   }
 };
+
+const parseLongJsonHeader = (value: string) => (value.length > 200 ? tryParseJsonObject(value) : null);
 
 /** 复制按钮：写入剪贴板后短暂显示已复制。 */
 const CopyButton: React.FC<{ text: string; className?: string }> = ({ text, className }) => {
@@ -221,22 +220,22 @@ const RequestHeaderValue: React.FC<{ name: string; values?: string[] }> = ({ nam
     return <CopyableText value={rawValue}>{(values ?? []).map(formatContentLengthValue).join(", ")}</CopyableText>;
   }
 
-  const formattedJson = formatLongJsonHeader(rawValue);
-  if (formattedJson === null) {
+  const parsedJson = parseLongJsonHeader(rawValue);
+  if (parsedJson === null) {
     return <CopyableText value={rawValue}>{rawValue}</CopyableText>;
   }
 
   const preview = `${rawValue.slice(0, 120)}${rawValue.length > 120 ? "…" : ""}`;
   return (
     <div className="min-w-0">
-      <div className="flex items-start gap-1">
-        {expanded ? (
-          <pre className="max-h-60 min-w-0 flex-1 overflow-auto whitespace-pre-wrap break-words rounded-sm border border-border bg-muted p-2 font-mono">{formattedJson}</pre>
-        ) : (
+      {expanded ? (
+        <JsonBlock value={parsedJson} aria-label={`${name} JSON`} />
+      ) : (
+        <div className="flex items-start gap-1">
           <span className="block max-h-[3.2em] min-w-0 flex-1 overflow-hidden whitespace-pre-wrap [overflow-wrap:anywhere]">{preview}</span>
-        )}
-        <CopyButton text={rawValue} className="size-6 shrink-0" />
-      </div>
+          <CopyButton text={rawValue} className="size-6 shrink-0" />
+        </div>
+      )}
       <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={() => setExpanded((current) => !current)}>
         {expanded ? "收起" : "展开 JSON"}
       </Button>
@@ -304,13 +303,16 @@ const BodyBlock = ({ title, value, truncated, emptyText }: { title: string; valu
     );
   }
 
+  const decoded = decodeBody(value);
+  const parsedJson = tryParseJsonObject(decoded);
+
   return (
     <div className="mt-3">
       <div className="mb-1 flex items-center gap-2">
         <span className="font-semibold">{title}</span>
         {truncated ? <Badge variant="warning">已截断</Badge> : null}
       </div>
-      <CodeBlock text={decodeBody(value)} />
+      {parsedJson !== null ? <JsonBlock value={parsedJson} aria-label={title} /> : <CodeBlock text={decoded} />}
     </div>
   );
 };
@@ -367,6 +369,7 @@ const ResponseBodyBlock = ({
   };
 
   const displayedBody = canDecompress && view === "raw" ? value : (canDecompress ? decodedBody : decodeBody(value));
+  const parsedJson = canDecompress && view === "raw" ? null : tryParseJsonObject(displayedBody);
 
   return (
     <div className="mt-3">
@@ -381,7 +384,7 @@ const ResponseBodyBlock = ({
         ) : null}
       </div>
       {decodeError ? <span className="mb-1 block text-destructive">{decodeError}</span> : null}
-      <CodeBlock text={displayedBody} />
+      {parsedJson !== null ? <JsonBlock value={parsedJson} aria-label="Response Body" /> : <CodeBlock text={displayedBody} />}
     </div>
   );
 };
@@ -488,6 +491,11 @@ export const RequestHistoryList: React.FC<RequestHistoryListProps> = ({ fixedHos
   const [profile, setProfile] = useState<any>(null);
   const [profileError, setProfileError] = useState("");
   const [currentPageRecords, setCurrentPageRecords] = useState<IRequestHistoryListItem[]>([]);
+  const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
+  const handlePageDataChange = useCallback((records: IRequestHistoryListItem[]) => {
+    setCurrentPageRecords(records);
+    setSelectedRowKeys([]);
+  }, []);
   const [pendingQuickBlock, setPendingQuickBlock] = useState<string | null>(null);
 
   const updateStatusCodePatternInput = (value: string) => {
@@ -619,6 +627,15 @@ export const RequestHistoryList: React.FC<RequestHistoryListProps> = ({ fixedHos
     downloadJson(`request-history-${safeFilenamePart(hostPart)}.json`, currentPageRecords);
   };
 
+  const exportSelected = () => {
+    const selectedSet = new Set(selectedRowKeys);
+    const rows = currentPageRecords.filter((item) => selectedSet.has(String(item.id)));
+    if (rows.length === 0) return;
+    const hostPart = fixedHost?.trim() || host.trim();
+    downloadJson(`request-history-${safeFilenamePart(hostPart)}-selected.json`, rows);
+    setSelectedRowKeys([]);
+  };
+
   const columns = useMemo<ColumnDef<IRequestHistoryListItem, unknown>[]>(() => [
     {
       id: "operation",
@@ -698,7 +715,7 @@ export const RequestHistoryList: React.FC<RequestHistoryListProps> = ({ fixedHos
   const detailItems: DescriptionItem[] = detail ? [
     { key: "requestAt", label: "时间", children: <LocalTime timestamp={detail.requestAt} /> },
     { key: "duration", label: "耗时", children: `${detail.durationMs}ms` },
-    { key: "clientIp", label: "客户端 IP", children: detail.clientIp || "-" },
+    { key: "clientIp", label: "客户端 IP", children: detail.clientIp ? <CopyableText truncate monospace>{detail.clientIp}</CopyableText> : "-" },
     {
       key: "clientInfo",
       label: "客户端",
@@ -719,7 +736,7 @@ export const RequestHistoryList: React.FC<RequestHistoryListProps> = ({ fixedHos
         </div>;
       })() : "未解析"
     },
-    { key: "userAgent", label: "原始 User-Agent", span: 2, children: detail.userAgent ? <div className="flex items-start gap-1"><span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{detail.userAgent}</span><CopyButton text={detail.userAgent} className="size-6 shrink-0" /></div> : "-" },
+    { key: "userAgent", label: "原始 User-Agent", span: 2, children: detail.userAgent ? <CopyableText truncate monospace>{detail.userAgent}</CopyableText> : "-" },
     { key: "statusCode", label: "最终状态码", children: <Badge variant={statusVariant(detail.statusCode)}>{detail.statusCode}</Badge> },
     { key: "upstream", label: "上游状态码", children: detail.upstreamStatusCode ? <Badge variant={statusVariant(detail.upstreamStatusCode)}>{detail.upstreamStatusCode}</Badge> : "-" },
     { key: "source", label: "状态来源", children: <Badge variant={sourceVariant(detail.statusSource)}>{formatSource(detail.statusSource)}</Badge> },
@@ -727,14 +744,14 @@ export const RequestHistoryList: React.FC<RequestHistoryListProps> = ({ fixedHos
     { key: "protocol", label: "协议", children: detail.protocol },
     { key: "host", label: "Host", children: detail.host },
     { key: "path", label: "Path", children: detail.path },
-    { key: "query", label: "Query", span: 2, children: detail.queryString || "-" },
-    { key: "url", label: "URL", span: 2, children: <span className="[overflow-wrap:anywhere]">{detail.url}</span> },
+    { key: "query", label: "Query", span: 2, children: detail.queryString ? <CopyableText truncate monospace>{detail.queryString}</CopyableText> : "-" },
+    { key: "url", label: "URL", span: 2, children: detail.url ? <CopyableText truncate monospace>{detail.url}</CopyableText> : "-" },
     { key: "errorCategory", label: "错误分类", children: formatErrorCategory(detail.errorCategory) },
     ...(detail.blacklistScope || blacklistScopeText(detail.errorCategory) ? [{ key: "blacklistScope", label: "访问控制范围", children: detail.errorCategory === "SiteIPWhitelist" ? "站点白名单" : detail.blacklistScope === "gateway" ? "网关黑名单" : detail.blacklistScope === "site" ? "站点黑名单" : blacklistScopeText(detail.errorCategory) }] : []),
     ...(detail.blacklistCidr ? [{ key: "blacklistCidr", label: "命中 CIDR", children: detail.blacklistCidr }] : []),
     ...(detail.blacklistRuleId ? [{ key: "blacklistRuleId", label: "规则 ID", children: detail.blacklistRuleId }] : []),
     { key: "errorCode", label: "错误代码", children: detail.errorCode || "-" },
-    { key: "traceId", label: "Trace ID", span: 2, children: detail.traceId || "-" },
+    { key: "traceId", label: "Trace ID", span: 2, children: detail.traceId ? <CopyableText truncate monospace>{detail.traceId}</CopyableText> : "-" },
     { key: "proxyStage", label: "代理阶段", children: formatStage(detail.proxyStage) },
     { key: "exceptionStage", label: "异常阶段", children: formatStage(detail.exceptionStage, exceptionStageText) },
     { key: "forwarderError", label: "Forwarder Error", span: 2, children: detail.forwarderError || "-" }
@@ -808,7 +825,16 @@ export const RequestHistoryList: React.FC<RequestHistoryListProps> = ({ fixedHos
         searchAction={requestHistorySearch}
         reloadKey={refreshTable}
         filter={externalFilterCondition}
-        onPageDataChange={setCurrentPageRecords}
+        selectedRowKeys={selectedRowKeys}
+        onSelectedRowKeysChange={setSelectedRowKeys}
+        fillHeight={embedded ? undefined : "viewport"}
+        fillHeightOffset={embedded ? undefined : 12}
+        pinFirstColumn
+        bulkActions={{
+          selectionLabel: (count) => `已选择 ${count} 条请求`,
+          actions: [{ key: "export", label: "导出所选", icon: <Download className="size-4" aria-hidden="true" />, onSelect: exportSelected }],
+        }}
+        onPageDataChange={handlePageDataChange}
       />
 
       <Sheet open={detailOpen} onOpenChange={setDetailOpen}>

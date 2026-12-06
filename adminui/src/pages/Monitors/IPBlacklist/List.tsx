@@ -6,7 +6,8 @@ import { notifySuccess, notifyWarning } from "@/ui/notify";
 import { DataToolbar, WorkbenchPage } from "@/ui/workbench";
 import { Badge, Button, CopyableText, Input, RowActions, Switch } from "@modra/react";
 import type { ColumnDef } from "@tanstack/react-table";
-import React, { useMemo, useState } from "react";
+import { Trash2 } from "@/ui/icons";
+import React, { useCallback, useMemo, useState } from "react";
 import IPProfileDrawer, { type IPBlacklistScope } from "../IPProfileDrawer";
 
 const networkTypeText: Record<string, string> = {
@@ -31,9 +32,14 @@ const IPBlacklistList: React.FC = () => {
   const [adding, setAdding] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [profile, setProfile] = useState<IIPProfile | null>(null);
+  const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
+  const clearSelection = useCallback(() => setSelectedRowKeys([]), []);
 
   const filters = useMemo(() => ({ keyword: keyword.trim(), includeRemoved }), [includeRemoved, keyword]);
-  const reload = () => setRefreshTable((current) => current + 1);
+  const reload = () => {
+    setSelectedRowKeys([]);
+    setRefreshTable((current) => current + 1);
+  };
 
   const addRule = async () => {
     const value = cidr.trim();
@@ -62,6 +68,31 @@ const IPBlacklistList: React.FC = () => {
     } catch {
       // FetchJson already presents the service error.
     }
+  };
+
+  const removeSelected = () => {
+    const ids = selectedRowKeys;
+    confirmDanger({
+      title: `批量移出已选择的 ${ids.length} 条黑名单规则？`,
+      description: "历史记录和拦截计数会保留。",
+      confirmText: "批量移出",
+      cancelText: "取消",
+      onConfirm: async () => {
+        let removed = 0;
+        for (const id of ids) {
+          try {
+            await ipBlacklistRemove({ id });
+            removed++;
+          } catch {
+            // 全局请求层已提示错误，继续处理其余规则
+          }
+        }
+        if (removed > 0) {
+          notifySuccess(removed === ids.length ? `已移出 ${removed} 条规则` : `已移出 ${removed} 条规则，${ids.length - removed} 条失败`);
+        }
+        reload();
+      }
+    });
   };
 
   const addProfileRule = async (value: string, scope: IPBlacklistScope, target: "gateway" | "site") => {
@@ -175,6 +206,17 @@ const IPBlacklistList: React.FC = () => {
         searchAction={ipBlacklistSearch}
         reloadKey={refreshTable}
         filter={filters}
+        isRowSelectable={(record) => record.isActive}
+        selectedRowKeys={selectedRowKeys}
+        onSelectedRowKeysChange={setSelectedRowKeys}
+        onPageDataChange={clearSelection}
+        fillHeight="viewport"
+        fillHeightOffset={12}
+        pinFirstColumn
+        bulkActions={{
+          selectionLabel: (count) => `已选择 ${count} 条规则`,
+          actions: [{ key: "remove", label: "批量移出", icon: <Trash2 className="size-4" aria-hidden="true" />, destructive: true, onSelect: removeSelected }],
+        }}
       />
       <IPProfileDrawer open={profileOpen} profile={profile} onClose={() => setProfileOpen(false)} onBlacklist={addProfileRule} />
     </WorkbenchPage>

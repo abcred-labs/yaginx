@@ -11,6 +11,7 @@ import { HostSection } from './HostSection';
 import { hasDuplicateTransformKey, locationRewritePreset, proxyTransformKeys } from './proxyTransforms';
 import { RoutesSection } from './RoutesSection';
 import { TabRequestHistory } from './TabRequestHistory';
+import { websiteAnalyticsPath } from '@/utils/analyticsLinks';
 import { websiteUpdatePayload } from './websiteUpdatePayload';
 import { AddButton, EditorCard, Eyebrow, FieldGrid, IconRemoveButton, padIndex, type WebsiteForm } from './WorkspaceParts';
 
@@ -22,7 +23,7 @@ const sections: Array<{ id: WorkspaceSection; label: string; path: string; hint:
   { id: 'transforms', label: '代理转换', path: '/transforms', hint: '改写路径、请求头、响应头与重定向 Location' },
   { id: 'responses', label: '静态响应', path: '/responses', hint: '无需上游的快速响应' },
   { id: 'access', label: '访问控制', path: '/access', hint: '网站级 IP 黑白名单' },
-  { id: 'history', label: '请求跟踪', path: '/history', hint: '本站点的历史记录与成功采样' },
+  { id: 'history', label: '记录策略', path: '/history', hint: '本站点的请求记录与成功采样策略' },
 ];
 
 const TRANSFORM_KEYS_LIST_ID = 'website-proxy-transform-keys';
@@ -350,6 +351,7 @@ export const WebsiteWorkspace: React.FC<{ section: WorkspaceSection }> = ({ sect
       backTo="/website/list"
       extra={<>
         <SignalTag tone={status.tone}>{status.label}</SignalTag>
+        <Button variant="outline" onClick={() => navigate(websiteAnalyticsPath(id))}>查看分析</Button>
         <Button variant="outline" disabled={saving} loading={loadState === 'loading'} onClick={() => load()}>重新加载</Button>
         <Button type="submit" form="website-workspace-form" disabled={!isReady} loading={saving}><Save className="size-4" aria-hidden="true" />保存所有变更</Button>
       </>}

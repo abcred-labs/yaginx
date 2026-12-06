@@ -8,7 +8,7 @@ import { webDomainDelete } from "@/api/website";
 import { confirmDanger } from "@/ui/confirmAction";
 import { notifySuccess } from "@/ui/notify";
 import { certificateDaysLeft, certificateTone } from "./hostCertificate";
-import { BulkActionBar, Button, DataTable, Input, Select, SelectClearButton, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@modra/react";
+import { Button, DataTable, Input, Select, SelectClearButton, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@modra/react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Trash2 } from "@/ui/icons";
 import React, { useEffect, useState } from "react";
@@ -103,7 +103,7 @@ const HostCatalog: React.FC = () => {
     } }
   ];
   const paging = { pageIndex: (catalog?.paging.pageIndex ?? DEFAULT_PAGE_INDEX) - 1, pageSize: catalog?.paging.pageSize ?? DEFAULT_PAGE_SIZE };
-  return <WorkbenchPage eyebrow="CONFIG / HOSTS" title="Host 目录" description="Host 资产清单：托管状态、关联站点、证书与自动申请、最近活动。点击 Host 查看流量与请求，配置请从关联站点进入。">
+  return <WorkbenchPage eyebrow="CONFIGURATION / HOSTS" title="Host 目录" description="Host 资产清单：托管状态、关联站点、证书与自动申请、最近活动。点击 Host 查看流量与请求，配置请从关联站点进入。">
     <DataToolbar actions={<Button onClick={() => load(1)}>搜索</Button>}>
       <Input value={host} onChange={(event) => setHost(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") load(1); }} placeholder="Host（支持模糊搜索）" aria-label="Host" className="w-[280px]" />
       <Select value={status ?? ""} onValueChange={(value) => { const next = (value || undefined) as ResourceCatalogStatus | undefined; setStatus(next); void load(1, catalog?.paging.pageSize ?? DEFAULT_PAGE_SIZE, { status: next, websiteAssociation }); }}>
@@ -128,12 +128,6 @@ const HostCatalog: React.FC = () => {
       </Select>
     </DataToolbar>
     {error ? <MonAlert type="error" message={error} /> : null}
-    {selectedRowKeys.length > 0 ? <BulkActionBar
-      selectedCount={selectedRowKeys.length}
-      selectionLabel={(count) => `已选择 ${count} 个 Host`}
-      onClearSelection={() => setSelectedRowKeys([])}
-      actions={[{ key: "delete", label: "批量删除", icon: <Trash2 className="size-4" aria-hidden="true" />, destructive: true, onSelect: removeSelected }]}
-    /> : null}
     <DataTable
       columns={columns}
       data={catalog?.records ?? []}
@@ -152,6 +146,13 @@ const HostCatalog: React.FC = () => {
       total={catalog?.paging.total ?? 0}
       showPagination
       pageSizeOptions={PAGE_SIZE_OPTIONS.map(Number)}
+      fillHeight="viewport"
+      fillHeightOffset={12}
+      pinFirstColumn
+      bulkActions={{
+        selectionLabel: (count) => `已选择 ${count} 个 Host`,
+        actions: [{ key: "delete", label: "批量删除", icon: <Trash2 className="size-4" aria-hidden="true" />, destructive: true, onSelect: removeSelected }],
+      }}
     />
   </WorkbenchPage>;
 };

@@ -17,7 +17,7 @@ const DomainDetail: React.FC = () => {
   const load = async () => { if (!resolvedHost) return; setLoading(true); setError(""); try { const response = await getDomainAnalytics({ host: resolvedHost, ...window }); setData(response.data ?? null); } catch (reason) { setError(reason instanceof Error ? reason.message : "无法加载该 Host 的资源视图，请稍后重试。"); } finally { setLoading(false); } };
   useEffect(() => { if (resolvedHost) void load(); }, [resolvedHost, window.from, window.to]);
   const item = data?.hosts[0];
-  return <WorkbenchPage eyebrow="OBSERVABILITY / HOST" title={decodedHost} backTo="/resource/hosts" description={item?.managementStatus === "managed" ? "已纳入站点配置管理。" : "未托管 Host：仅来自观测数据，可用于排查异常访问。"} extra={<>
+  return <WorkbenchPage eyebrow="CONFIGURATION / HOST" title={decodedHost} backTo="/resource/hosts" description={item?.managementStatus === "managed" ? "已纳入站点配置管理。" : "未托管 Host：仅来自观测数据，可用于排查异常访问。"} extra={<>
     <TimeWindowControl state={timeWindow} />
     <Button variant="outline" onClick={load} disabled={!resolvedHost}>刷新</Button>
   </>}>

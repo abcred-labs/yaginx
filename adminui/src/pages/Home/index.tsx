@@ -1,8 +1,10 @@
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@modra/react";
 import { ChevronDown, Spinner } from "@/ui/icons";
-import React, { useState } from "react";
+import dayjs from "dayjs";
+import React, { useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { WorkbenchPage } from "@/ui/workbench";
-import { MonSegmented, eyebrowClass } from "@/ui/monParts";
+import { MonDateTimeRange, MonSegmented, eyebrowClass, type MonDayjsRange, type MonRangePreset } from "@/ui/monParts";
 import { AnalyticsDashboard } from "./AnalyticsDashboard";
 import {
   AutoRefreshInterval,
@@ -18,13 +20,13 @@ import {
 const windowOptions = [
   { label: "15 分钟", value: 15 * 60 },
   { label: "1 小时", value: 60 * 60 },
-  { label: "24 小时", value: 24 * 60 * 60 },
-  { label: "7 天", value: 7 * 24 * 60 * 60 },
-  { label: "30 天", value: 30 * 24 * 60 * 60 }
+  { label: "24 小时", value: 24 * 60 * 60 }
 ];
 
 const Home: React.FC = () => {
+  const navigate = useNavigate();
   const [range, setRange] = useState(60 * 60);
+  const [customRange, setCustomRange] = useState<MonDayjsRange | null>(null);
   const [selectedDomain, setSelectedDomain] = useState<string>();
   const [refreshRequest, setRefreshRequest] = useState({ key: 0, kind: "manual" as RefreshRequestKind });
   const [refreshMode, setRefreshMode] = useState<RefreshMode>(createManualRefreshMode);
@@ -50,13 +52,44 @@ const Home: React.FC = () => {
     requestRefresh("auto");
   };
 
+  const customWindow = useMemo(() => {
+    if (!customRange?.[0] || !customRange[1]) return undefined;
+    const from = Math.floor(customRange[0].valueOf() / 1000);
+    const to = Math.floor(customRange[1].valueOf() / 1000);
+    return to > from ? { from, to } : undefined;
+  }, [customRange]);
+
+  const rangePresets = useMemo<MonRangePreset[]>(() => {
+    const end = dayjs().startOf("minute");
+    return windowOptions.map((option) => ({
+      label: `近 ${option.label}`,
+      value: [end.subtract(option.value, "second"), end],
+    }));
+  }, [refreshRequest.key]);
+
+  const handlePresetChange = (value: number) => {
+    setRange(value);
+    setCustomRange(null);
+  };
+
+  const activeWindowLabel = customWindow && customRange?.[0] && customRange[1]
+    ? `${customRange[0].format("MM-DD HH:mm")} ~ ${customRange[1].format("MM-DD HH:mm")}`
+    : windowOptions.find((item) => item.value === range)?.label;
+
   return (
     <WorkbenchPage
       eyebrow="GATEWAY / CANONICAL TRAFFIC"
       title="网关流量概览"
-      description="所有指标均由 Go 网关贡献表物化；窗口未积累完整时会明确显示为收集中。"
+      description="聚焦实时态势、核心 KPI 与基础设施健康；长周期趋势与 Host 排行统一在流量分析中查看。"
       extra={<>
-        <MonSegmented options={windowOptions} value={range} onChange={setRange} ariaLabel="统计窗口" />
+        <MonSegmented options={windowOptions} value={customWindow ? -1 : range} onChange={handlePresetChange} ariaLabel="统计窗口" />
+        <MonDateTimeRange
+          ariaLabel="统计时间范围"
+          className="w-[308px] max-w-[calc(100vw-56px)]"
+          presets={rangePresets}
+          value={customRange}
+          onChange={setCustomRange}
+        />
         <div className="inline-flex">
           <Button variant="outline" className="rounded-r-none" onClick={handlePrimaryRefresh}>
             {refreshMode.kind === "auto" && isAutoRefreshing
@@ -85,12 +118,16 @@ const Home: React.FC = () => {
           <span className={`${eyebrowClass} inline-flex items-center gap-1.5 before:size-1.5 before:rounded-full before:bg-success before:content-['']`}>单一数据源</span>
           <h3 className="mb-1 mt-1 text-lg font-semibold tracking-tight">请求信号正在汇聚</h3>
           <p className="m-0 max-w-[720px] text-[13px] text-muted-foreground">
-            当前窗口：{windowOptions.find((item) => item.value === range)?.label}{selectedDomain ? ` · 已聚焦 ${selectedDomain}` : " · 全部域名"}
+            当前窗口：{activeWindowLabel}{selectedDomain ? ` · 已聚焦 ${selectedDomain}` : " · 全部域名"}
           </p>
         </div>
+        <Button variant="link" size="sm" onClick={() => navigate("/monitor/traffic/request-trend")}>
+          查看 7 天 / 30 天长周期趋势 →
+        </Button>
       </div>
       <AnalyticsDashboard
         range={range}
+        customWindow={customWindow}
         refreshKey={refreshRequest.key}
         refreshKind={refreshRequest.kind}
         autoRefreshSeconds={autoRefreshSeconds}
