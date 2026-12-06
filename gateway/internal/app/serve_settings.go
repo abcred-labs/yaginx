@@ -4,9 +4,13 @@ package app
 // into typed settings here keeps runServe free of validation.
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"time"
 
+	"yaginx-gateway/internal/acme"
 	"yaginx-gateway/internal/config"
 	"yaginx-gateway/internal/database"
 	"yaginx-gateway/internal/proxy"
@@ -183,4 +187,57 @@ func runtimeProxySettings(cfg config.RuntimeDocument) (proxy.Settings, error) {
 		},
 		IPBlacklistCIDRs: cfg.Strings("proxy", "ipBlacklistCIDRs"),
 	}, nil
+}
+
+// resolveACMEKeyValueBaseURL validates an optional remote ACME key-value
+// endpoint and falls back to this node's local management listener if the
+// remote probe fails, so a stale or temporarily unreachable peer URL cannot
+// prevent the gateway from starting.
+func resolveACMEKeyValueBaseURL(
+	ctx context.Context,
+	cfg config.RuntimeDocument,
+	clusterID, nodeID string,
+	timeout time.Duration,
+	logger *slog.Logger,
+	onFallback func(error),
+) (string, error) {
+	keyValueBaseURL, err := cfg.ACMEKeyValueBaseURL()
+	if err != nil {
+		return "", err
+	}
+	configured := cfg.ACMEKeyValueEndpointURL()
+	if configured == "" {
+		return keyValueBaseURL, nil
+	}
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	probeClient := &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	if err := acme.ValidateRemoteEndpoint(ctx, configured, clusterID, nodeID, probeClient); err != nil {
+		if ctx.Err() != nil {
+			return "", err
+		}
+		localURL, localErr := cfg.LocalACMEKeyValueBaseURL()
+		if localErr != nil {
+			return "", localErr
+		}
+		if logger != nil {
+			logger.Warn(
+				"remote ACME key-value endpoint validation failed; falling back to local management listener",
+				"configuredURL", configured,
+				"fallbackURL", localURL,
+				"error", err,
+			)
+		}
+		if onFallback != nil {
+			onFallback(err)
+		}
+		return localURL, nil
+	}
+	return keyValueBaseURL, nil
 }

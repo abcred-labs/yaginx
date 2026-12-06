@@ -210,11 +210,14 @@ func (r RuntimeDocument) ACMEKeyValueBaseURL() (string, error) {
 // LocalACMEKeyValueBaseURL returns this node's local management listener URL
 // for ACME HTTP-01 challenge key-value operations.
 func (r RuntimeDocument) LocalACMEKeyValueBaseURL() (string, error) {
-	host := getString(r.Values, "ports", "bindAddress")
+	host := strings.TrimSpace(getString(r.Values, "ports", "bindAddress"))
 	if host == "" {
 		return "", fmt.Errorf("ports.bindAddress is required")
 	}
-	if host == "0.0.0.0" || host == "::" || host == "[::]" {
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = strings.TrimSpace(host[1 : len(host)-1])
+	}
+	if host == "0.0.0.0" || host == "::" {
 		host = "127.0.0.1"
 	}
 	port := r.ListenerPort("management")

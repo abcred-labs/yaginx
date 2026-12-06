@@ -568,15 +568,20 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		if e != nil {
 			return failServe(stderr, e)
 		}
-		keyValueBaseURL, e := cfg.ACMEKeyValueBaseURL()
+		keyValueBaseURL, e := resolveACMEKeyValueBaseURL(
+			lifecycle,
+			cfg,
+			clusterID,
+			identityValue.NodeID,
+			acmeKeyValueTimeout,
+			logger,
+			func(err error) {
+				events.Record(lifecycle, "acme", "validate_remote_endpoint", "warning", "ACME_REMOTE_KV_FALLBACK", err)
+			},
+		)
 		if e != nil {
+			_ = adminServer.Shutdown(context.Background())
 			return failServe(stderr, e)
-		}
-		if configured := cfg.ACMEKeyValueEndpointURL(); configured != "" {
-			probeClient := &http.Client{Timeout: acmeKeyValueTimeout, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
-			if e := acme.ValidateRemoteEndpoint(ctx, configured, clusterID, identityValue.NodeID, probeClient); e != nil {
-				return failServe(stderr, e)
-			}
 		}
 		logger.Info("ACME key-value provider configured", "providerURL", keyValueBaseURL, "localServerEnabled", true)
 		provider := acme.KeyValueProvider{BaseURL: keyValueBaseURL, SetPath: cfg.String("acme", "keyValueSetPath"), GetPath: cfg.String("acme", "keyValueGetPath"), Client: &http.Client{Timeout: acmeKeyValueTimeout, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}}
