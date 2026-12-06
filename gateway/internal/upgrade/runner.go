@@ -27,14 +27,12 @@ const (
 	DefaultReleaseRootURL = "https://github.com/abcred-labs/yaginx/releases/download"
 	DefaultManifestURL    = "https://github.com/abcred-labs/yaginx/releases/latest/download/latest-release.json"
 	// GitHubBaseURL and ReleaseAssetsBaseURL are the origins rewritten by the
-	// optional download mirrors. GitHub release downloads redirect to release assets.
+	// optional download mirror. GitHub release downloads redirect to release assets.
 	GitHubBaseURL        = "https://github.com"
 	ReleaseAssetsBaseURL = "https://release-assets.githubusercontent.com"
-	// ChinaGitHubMirror and ChinaReleaseAssetsMirror are the mainland-China
-	// friendly mirrors selected by `yaginx upgrade --use-mirror`.
-	ChinaGitHubMirror        = "https://github-mirror.abc.red"
-	ChinaReleaseAssetsMirror = "https://gh-release-assets.abc.red"
-	maxRedirects             = 5
+	// ChinaMirror is the mainland-China friendly mirror selected by `yaginx upgrade --use-mirror`.
+	ChinaMirror  = "https://github-mirror.abc.red"
+	maxRedirects = 5
 	PackageName              = "yaginx"
 	ServiceName              = "yaginx"
 	VersionFile              = "/usr/share/yaginx/version.txt"
@@ -46,11 +44,10 @@ var ErrLockBusy = errors.New("yaginx upgrade is already in progress")
 type Config struct {
 	ManifestURL, LockFile, StateDirectory, ReadyURL string
 	TargetVersion                                   string
-	// GitHubMirror and ReleaseAssetsMirror optionally replace GitHubBaseURL and
-	// ReleaseAssetsBaseURL in download and redirect URLs. Release metadata is
-	// still validated against the original GitHub URLs.
-	GitHubMirror, ReleaseAssetsMirror string
-	DownloadTimeout, ReadyTimeout     time.Duration
+	// Mirror optionally replaces GitHubBaseURL and ReleaseAssetsBaseURL in download
+	// and redirect URLs. Release metadata is still validated against the original GitHub URLs.
+	Mirror                        string
+	DownloadTimeout, ReadyTimeout time.Duration
 }
 
 type Release struct {
@@ -269,11 +266,16 @@ func (r *Runner) installLocked(ctx context.Context, cfg Config, options InstallO
 	if err != nil {
 		return err
 	}
-	candidate, err := r.download(ctx, cfg, release.PackageURL, release.SHA256, "candidate", logger)
+	candidate, err := r.ensureCandidatePackage(ctx, cfg, release, logger)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(candidate)
+	removeCandidateOnSuccess := false
+	defer func() {
+		if removeCandidateOnSuccess {
+			_ = os.Remove(candidate)
+		}
+	}()
 	if err = r.runCommand(ctx, logger, "dpkg", "--force-confdef", "--force-confold", "-i", candidate); err != nil {
 		return fmt.Errorf("install Debian package: %w", err)
 	}
@@ -299,11 +301,13 @@ func (r *Runner) installLocked(ctx context.Context, cfg Config, options InstallO
 		if !options.PackageOnly && !options.NoRestart && !active {
 			logger.Event("upgrade.installed", "upgraded yaginx to %s; service was not active, restart skipped", release.Version)
 		}
+		removeCandidateOnSuccess = true
 		return nil
 	}
 	restartStarted := r.now()
 	if err = r.restartAndWait(ctx, cfg, release.Version, prior.NodeID, logger); err == nil {
 		logger.Event("upgrade.installed", "upgraded yaginx to %s", release.Version)
+		removeCandidateOnSuccess = true
 		return nil
 	}
 	installErr := err
@@ -479,6 +483,37 @@ func (r *Runner) fetch(ctx context.Context, cfg Config) (Release, error) {
 	return value, nil
 }
 
+func (r *Runner) ensureCandidatePackage(ctx context.Context, cfg Config, release Release, logger *operationLogger) (string, error) {
+	if strings.TrimSpace(cfg.StateDirectory) == "" {
+		return "", errors.New("upgrade state directory is empty")
+	}
+	candidateDir := filepath.Join(cfg.StateDirectory, "candidate")
+	if err := os.MkdirAll(candidateDir, 0o700); err != nil {
+		return "", fmt.Errorf("create candidate directory: %w", err)
+	}
+	base := filepath.Base(release.PackageURL)
+	if base == "" || base == "." || base == ".." {
+		return "", errors.New("invalid candidate package filename")
+	}
+	path := filepath.Join(candidateDir, base)
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+		if actual, err := checksumFile(path); err == nil && actual == strings.ToLower(release.SHA256) {
+			logger.Event("candidate.cache", "using verified cached candidate package version=%s", release.Version)
+			return path, nil
+		}
+	}
+	temp, err := r.download(ctx, cfg, release.PackageURL, release.SHA256, "candidate", logger)
+	if err != nil {
+		return "", err
+	}
+	if err := os.Rename(temp, path); err != nil {
+		_ = os.Remove(temp)
+		return "", fmt.Errorf("persist candidate package: %w", err)
+	}
+	logger.Event("candidate.cache", "stored verified candidate package version=%s", release.Version)
+	return path, nil
+}
+
 func (r *Runner) ensureRollbackPackage(ctx context.Context, cfg Config, version string, logger *operationLogger) (string, error) {
 	if strings.TrimSpace(cfg.StateDirectory) == "" {
 		return "", errors.New("upgrade state directory is empty")
@@ -594,27 +629,24 @@ func (r *Runner) download(ctx context.Context, cfg Config, sourceURL, expectedSH
 	return file.Name(), nil
 }
 
-// logMirrors reports the download mirrors in effect. The operation logger
+// logMirrors reports the download mirror in effect. The operation logger
 // already writes to out during installs; check-only runs have no logger.
 func (r *Runner) logMirrors(cfg Config, out io.Writer, logger *operationLogger) {
-	if cfg.GitHubMirror == "" && cfg.ReleaseAssetsMirror == "" {
+	if cfg.Mirror == "" {
 		return
 	}
 	if logger != nil {
-		logger.Event("mirror.config", "github_mirror=%q release_assets_mirror=%q", cfg.GitHubMirror, cfg.ReleaseAssetsMirror)
+		logger.Event("mirror.config", "mirror=%q", cfg.Mirror)
 	} else if out != nil {
-		fmt.Fprintf(out, "using download mirrors: github_mirror=%q release_assets_mirror=%q\n", cfg.GitHubMirror, cfg.ReleaseAssetsMirror)
+		fmt.Fprintf(out, "using download mirror: mirror=%q\n", cfg.Mirror)
 	}
 }
 
 // get follows at most maxRedirects HTTPS redirects itself so every hop can be
-// rewritten to the configured download mirrors.
+// rewritten to the configured download mirror.
 func (r *Runner) get(ctx context.Context, cfg Config, rawURL string) (*http.Response, error) {
-	if err := ValidateMirror(cfg.GitHubMirror); err != nil {
-		return nil, fmt.Errorf("GitHub mirror: %w", err)
-	}
-	if err := ValidateMirror(cfg.ReleaseAssetsMirror); err != nil {
-		return nil, fmt.Errorf("release assets mirror: %w", err)
+	if err := ValidateMirror(cfg.Mirror); err != nil {
+		return nil, fmt.Errorf("mirror: %w", err)
 	}
 	if r.Client == nil {
 		return nil, errors.New("upgrade HTTP client is unavailable")
@@ -669,9 +701,13 @@ func ValidateMirror(value string) error {
 }
 
 func (c Config) mirrored(rawURL string) string {
-	for _, m := range []struct{ base, mirror string }{{GitHubBaseURL, c.GitHubMirror}, {ReleaseAssetsBaseURL, c.ReleaseAssetsMirror}} {
-		if m.mirror != "" && (rawURL == m.base || strings.HasPrefix(rawURL, m.base+"/")) {
-			return strings.TrimRight(m.mirror, "/") + strings.TrimPrefix(rawURL, m.base)
+	if c.Mirror == "" {
+		return rawURL
+	}
+	mirror := strings.TrimRight(c.Mirror, "/")
+	for _, base := range []string{GitHubBaseURL, ReleaseAssetsBaseURL} {
+		if rawURL == base || strings.HasPrefix(rawURL, base+"/") {
+			return mirror + strings.TrimPrefix(rawURL, base)
 		}
 	}
 	return rawURL

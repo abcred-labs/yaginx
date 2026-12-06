@@ -204,6 +204,12 @@ func (r RuntimeDocument) ACMEKeyValueBaseURL() (string, error) {
 		}
 		return strings.TrimRight(raw, "/"), nil
 	}
+	return r.LocalACMEKeyValueBaseURL()
+}
+
+// LocalACMEKeyValueBaseURL returns this node's local management listener URL
+// for ACME HTTP-01 challenge key-value operations.
+func (r RuntimeDocument) LocalACMEKeyValueBaseURL() (string, error) {
 	host := getString(r.Values, "ports", "bindAddress")
 	if host == "" {
 		return "", fmt.Errorf("ports.bindAddress is required")
@@ -288,7 +294,7 @@ func applyRuntimeDefaults(v map[string]any) error {
 		"acme":               map[string]any{"directoryURL": "https://acme-v02.api.letsencrypt.org/directory", "email": "operator@example.com", "keyType": "EC256", "challengeType": "http-01", "orderMode": "single-domain", "scanIntervalMinimum": "30s", "scanIntervalMaximum": "120s", "renewBefore": "360h", "lockRetryBase": "60s", "lockRetryJitterMaximum": "15s", "temporaryRetryMaximum": "6h", "keyValueEndpointURL": "", "keyValueSetPath": "/api/key_value/set", "keyValueGetPath": "/api/key_value/get", "keyValueRequestTimeout": "10s", "followRedirects": false},
 		"trafficAggregation": map[string]any{"enabled": true, "flushInterval": "15s", "queueCapacity": float64(10000), "maxQueueBytes": float64(8 << 20), "batchSize": float64(500), "enableUAParsing": false, "uaCacheSize": float64(2000), "retentionDays": float64(90), "updateCurrentPeriod": true, "recordUnknownHosts": false, "excludedPathPrefixes": []any{}},
 		"requestHistory":     map[string]any{"enabled": true, "recordMode": "ErrorsOnly", "successSamplingRate": float64(0), "retentionHours": float64(168), "bodyCaptureMaxBytes": float64(8192), "maxHeaderBytes": float64(8192), "queueCapacity": float64(5000), "maxQueueBytes": float64(16 << 20), "fullQueueBehavior": "DropWrite", "flushInterval": "5s", "batchSize": float64(250), "maxFlushRetryCount": float64(1), "retentionDeleteBatchSize": float64(5000), "enableUAParsing": true, "uaCacheSize": float64(10000), "excludedPathPrefixes": []any{}, "bodyCaptureContentTypes": []any{"text/", "application/json", "application/xml", "+json", "+xml"}},
-		"resourceReports":    map[string]any{"enabled": true, "minutelyDelay": "10s", "hourlyDelay": "1m", "dailyDelay": "5m", "minutelyReconciliationLookback": "10m", "reconciliationLookback": "48h", "materializationStatementTimeout": "2m", "contributionRetention": "168h", "monitorInfoRetention": "48h", "reportRetentionDays": float64(365), "minutelyRetentionDays": float64(30), "hourlyRetentionDays": float64(365), "dailyRetentionDays": float64(730), "leaderLockNamespace": "yaginx:resource-report"}, "observability": map[string]any{"logLevel": "info", "logFormat": "json", "metricsPath": "/metrics", "livePath": "/health/live", "readyPath": "/health/ready", "otlp": map[string]any{"enabled": false, "endpoint": "", "protocol": "grpc", "insecure": false, "sampleRatio": float64(0.01), "exportTimeout": "5s"}}, "upgrade": map[string]any{"manifestURL": "https://github.com/abcred-labs/yaginx/releases/latest/download/latest-release.json", "githubMirror": "", "releaseAssetsMirror": "", "component": "yaginx", "packageName": "yaginx", "stateDirectory": "/var/lib/yaginx/upgrade", "lockFile": "/run/yaginx/upgrade.lock", "downloadTimeout": "30m", "readinessTimeout": "90s", "supportedOS": "linux", "supportedArchitectures": []any{"amd64"}},
+		"resourceReports":    map[string]any{"enabled": true, "minutelyDelay": "10s", "hourlyDelay": "1m", "dailyDelay": "5m", "minutelyReconciliationLookback": "10m", "reconciliationLookback": "48h", "materializationStatementTimeout": "2m", "contributionRetention": "168h", "monitorInfoRetention": "48h", "reportRetentionDays": float64(365), "minutelyRetentionDays": float64(30), "hourlyRetentionDays": float64(365), "dailyRetentionDays": float64(730), "leaderLockNamespace": "yaginx:resource-report"}, "observability": map[string]any{"logLevel": "info", "logFormat": "json", "metricsPath": "/metrics", "livePath": "/health/live", "readyPath": "/health/ready", "otlp": map[string]any{"enabled": false, "endpoint": "", "protocol": "grpc", "insecure": false, "sampleRatio": float64(0.01), "exportTimeout": "5s"}}, "upgrade": map[string]any{"manifestURL": "https://github.com/abcred-labs/yaginx/releases/latest/download/latest-release.json", "mirror": "", "component": "yaginx", "packageName": "yaginx", "stateDirectory": "/var/lib/yaginx/upgrade", "lockFile": "/run/yaginx/upgrade.lock", "downloadTimeout": "30m", "readinessTimeout": "90s", "supportedOS": "linux", "supportedArchitectures": []any{"amd64"}},
 	})
 	if admin := section(v, "admin"); admin["basePath"] == "/yaginx_console/" {
 		admin["basePath"] = "/"
@@ -341,6 +347,19 @@ func removeLegacyAutomaticUpgrade(values map[string]any) []string {
 			delete(upgrade, key)
 			warnings = append(warnings, "upgrade."+key+" ignored: automatic upgrades have been removed; use yaginx upgrade manually")
 		}
+	}
+	if legacyGitHub, exists := upgrade["githubMirror"]; exists {
+		if mirror, hasMirror := upgrade["mirror"].(string); !hasMirror || strings.TrimSpace(mirror) == "" {
+			if value, ok := legacyGitHub.(string); ok && strings.TrimSpace(value) != "" {
+				upgrade["mirror"] = strings.TrimSpace(value)
+			}
+		}
+		delete(upgrade, "githubMirror")
+		warnings = append(warnings, "upgrade.githubMirror migrated/ignored: unified under upgrade.mirror")
+	}
+	if _, exists := upgrade["releaseAssetsMirror"]; exists {
+		delete(upgrade, "releaseAssetsMirror")
+		warnings = append(warnings, "upgrade.releaseAssetsMirror ignored: unified under upgrade.mirror")
 	}
 	return warnings
 }
@@ -405,8 +424,8 @@ func applyRuntimeEnvironment(v map[string]any) error {
 		}
 		section(v, "listeners.proxyProtocol")["trustedCIDRs"] = cidrs
 	}
-	for _, e := range []struct{ key, section, field string }{{"YAGINX_LOG_LEVEL", "observability", "logLevel"}, {"YAGINX_LOG_FORMAT", "observability", "logFormat"}, {"YAGINX_UPGRADE_MANIFEST_URL", "upgrade", "manifestURL"}, {"YAGINX_GITHUB_MIRROR", "upgrade", "githubMirror"}, {"YAGINX_RELEASE_ASSETS_MIRROR", "upgrade", "releaseAssetsMirror"}} {
-		if x := os.Getenv(e.key); x != "" {
+	for _, e := range []struct{ key, section, field string }{{"YAGINX_LOG_LEVEL", "observability", "logLevel"}, {"YAGINX_LOG_FORMAT", "observability", "logFormat"}, {"YAGINX_UPGRADE_MANIFEST_URL", "upgrade", "manifestURL"}, {"YAGINX_MIRROR", "upgrade", "mirror"}} {
+		if x := strings.TrimSpace(os.Getenv(e.key)); x != "" {
 			section(v, e.section)[e.field] = x
 		}
 	}
@@ -471,6 +490,22 @@ func validateRuntime(v map[string]any) error {
 				}
 			}
 		}
+	}
+	doc := RuntimeDocument{Values: v}
+	if contributionRetention, err := doc.Duration("resourceReports", "contributionRetention"); err != nil {
+		return err
+	} else if contributionRetention < 72*time.Hour || contributionRetention > 8760*time.Hour {
+		return fmt.Errorf("resourceReports.contributionRetention must be between 72h and 8760h")
+	}
+	if minutelyLookback, err := doc.Duration("resourceReports", "minutelyReconciliationLookback"); err != nil {
+		return err
+	} else if minutelyLookback <= 0 {
+		return fmt.Errorf("resourceReports.minutelyReconciliationLookback must be positive")
+	}
+	if statementTimeout, err := doc.Duration("resourceReports", "materializationStatementTimeout"); err != nil {
+		return err
+	} else if statementTimeout <= 0 {
+		return fmt.Errorf("resourceReports.materializationStatementTimeout must be positive")
 	}
 	return nil
 }

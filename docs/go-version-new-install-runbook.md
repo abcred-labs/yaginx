@@ -38,7 +38,7 @@ runuser -u postgres -- psql -Atqc 'SHOW server_version;'
 | 网络 | 下载来源 | 环境变量 |
 | --- | --- | --- |
 | 全球 | `https://github.com`、`https://release-assets.githubusercontent.com` | 无需设置 |
-| 中国大陆 | `https://github-mirror.abc.red`、`https://gh-release-assets.abc.red` | `YAGINX_GITHUB_MIRROR`、`YAGINX_RELEASE_ASSETS_MIRROR` |
+| 中国大陆 | `https://github-mirror.abc.red`（同时代理 GitHub 与 release assets） | `YAGINX_MIRROR` |
 
 ### 2.1 全球
 
@@ -58,15 +58,14 @@ bash install-yaginx.sh
 
 ### 2.2 中国大陆
 
-先设置两个镜像环境变量，再执行与全球相同的安装脚本（以 root 执行；使用 sudo 时写成 `sudo -E bash`）：
+先设置镜像环境变量，再执行与全球相同的安装脚本（以 root 执行；使用 sudo 时写成 `sudo -E bash`）：
 
 ```bash
-export YAGINX_GITHUB_MIRROR=https://github-mirror.abc.red
-export YAGINX_RELEASE_ASSETS_MIRROR=https://gh-release-assets.abc.red
+export YAGINX_MIRROR=https://github-mirror.abc.red
 curl -fsSL https://github.com/abcred-labs/yaginx/releases/latest/download/install-yaginx.sh | bash
 ```
 
-救援包脚本 `install-yaginx-core.sh` 和在线升级 `yaginx upgrade` 使用相同的两个环境变量。
+救援包脚本 `install-yaginx-core.sh` 和在线升级 `yaginx upgrade` 使用相同的环境变量。
 
 ### 2.3 脚本行为
 
@@ -80,9 +79,8 @@ curl -fsSL https://github.com/abcred-labs/yaginx/releases/latest/download/instal
 6. 下载 `.deb` 后以 manifest 的 SHA-256 校验，再通过 `/run/yaginx/upgrade.lock` 的 `flock` 串行执行 `dpkg -i`。
 7. 临时下载目录会在脚本退出时删除；`dpkg --force-confdef --force-confold` 保留已有 `/etc/yaginx/config.json`。
 8. 首次安装时会先安装独立的 `yaginx-core` 救援包；若该包已安装则不会更新它。
-9. 可通过环境变量指定镜像（均必须为 `https://`，中国大陆用法见 2.2）。包 URL 仍按 GitHub 原始地址校验，并以 manifest 的 SHA-256 保证完整性：
-   - `YAGINX_GITHUB_MIRROR`（如 `https://github-mirror.abc.red`）：替换 `https://github.com`，包括请求地址和重定向到 `github.com` 的地址。
-   - `YAGINX_RELEASE_ASSETS_MIRROR`（如 `https://gh-release-assets.abc.red`）：替换重定向到 `https://release-assets.githubusercontent.com` 的地址，保留路径与签名参数。
+9. 可通过环境变量指定镜像（必须为 `https://`，中国大陆用法见 2.2）。包 URL 仍按 GitHub 原始地址校验，并以 manifest 的 SHA-256 保证完整性：
+   - `YAGINX_MIRROR`（如 `https://github-mirror.abc.red`）：同时替换 `https://github.com` 与重定向到 `https://release-assets.githubusercontent.com` 的地址，保留路径与签名参数。
 
 `deploy/install-yaginx.sh` 和直接 `dpkg -i` 仅用于首次安装、离线安装或受控包部署；它们不会重启一个已运行的 `yaginx.service`。在线升级使用 `sudo yaginx upgrade`：当服务原本处于运行状态时，该命令会在安装完成后执行一次 `systemctl restart yaginx`，等待 `/health/ready` 返回新版本；失败时自动安装旧包、重启旧服务并验证回滚结果。需要安装某个已发布版本时使用 `sudo yaginx upgrade --version <semver>`，检查但不安装时使用 `sudo yaginx upgrade --check --version <semver>`；指定版本会读取对应的不可变版本 manifest，且拒绝降级。对于已有 V2 schema 但仍有待执行迁移的数据库，使用 `sudo yaginx upgrade --version <semver> --migrate-database`，升级器会先安装候选包，再使用候选版本执行 `database migrate`，成功后才重启服务。迁移失败时不会重启候选服务，会尝试恢复旧包；数据库迁移不是可自动回滚事务，必须由运维确认数据库状态。因此使用普通升级命令后不需要再手动执行 `systemctl restart yaginx`。
 
@@ -383,8 +381,7 @@ curl -fsSL https://github.com/abcred-labs/yaginx/releases/latest/download/instal
 中国大陆服务器先设置镜像环境变量再执行：
 
 ```bash
-export YAGINX_GITHUB_MIRROR=https://github-mirror.abc.red
-export YAGINX_RELEASE_ASSETS_MIRROR=https://gh-release-assets.abc.red
+export YAGINX_MIRROR=https://github-mirror.abc.red
 curl -fsSL https://github.com/abcred-labs/yaginx/releases/latest/download/install-yaginx-core.sh | bash
 ```
 
@@ -566,8 +563,7 @@ Header、Query 参数和 JSON 字段；只有错误请求持久化受大小限�
 | `observability.otlp.protocol` / `insecure` | `grpc` / `false` | — | `grpc` 或 `http/protobuf` |
 | `observability.otlp.sampleRatio` / `exportTimeout` | `0.01` / `5s` | — | 采样率 0–1；导出超时 |
 | `upgrade.manifestURL` | 当前公开 latest manifest | `YAGINX_UPGRADE_MANIFEST_URL` | HTTPS release manifest |
-| `upgrade.githubMirror` | 空 | `YAGINX_GITHUB_MIRROR`、`--github-mirror`、`--use-mirror`（内置默认） | 可选 HTTPS 镜像，替换 `https://github.com`；中国大陆用 `https://github-mirror.abc.red` |
-| `upgrade.releaseAssetsMirror` | 空 | `YAGINX_RELEASE_ASSETS_MIRROR`、`--release-assets-mirror` | 可选 HTTPS 镜像，替换 `https://release-assets.githubusercontent.com`；中国大陆用 `https://gh-release-assets.abc.red` |
+| `upgrade.mirror` | 空 | `YAGINX_MIRROR`、`--mirror`、`--use-mirror`（内置默认） | 可选 HTTPS 镜像，同时替换 `https://github.com` 与 `https://release-assets.githubusercontent.com`；中国大陆用 `https://github-mirror.abc.red` |
 | `upgrade.component` / `upgrade.packageName` | `yaginx` / `yaginx` | — | 固定值 |
 | `upgrade.stateDirectory` / `upgrade.lockFile` | `/var/lib/yaginx/upgrade` / `/run/yaginx/upgrade.lock` | — | 绝对路径 |
 | `upgrade.downloadTimeout` / `upgrade.readinessTimeout` | `30m` / `90s` | — | 下载与升级就绪超时 |
@@ -596,8 +592,7 @@ YAGINX_ACME_ENABLED
 YAGINX_LOG_LEVEL
 YAGINX_LOG_FORMAT
 YAGINX_UPGRADE_MANIFEST_URL
-YAGINX_GITHUB_MIRROR
-YAGINX_RELEASE_ASSETS_MIRROR
+YAGINX_MIRROR
 ```
 
 ## 9. 常见失败与恢复方向
@@ -671,23 +666,21 @@ sudo yaginx upgrade --version <semver>
 ```
 
 中国大陆服务器可直接加 `--use-mirror`（如 `sudo yaginx upgrade --use-mirror --version <semver>`），
-自动使用内置的 `https://github-mirror.abc.red` 与 `https://gh-release-assets.abc.red`。它只补全尚未设置的镜像，
-优先级为：显式 `--github-mirror` / `--release-assets-mirror` > 环境变量与配置项 > `--use-mirror` 内置默认值。
+自动使用内置的 `https://github-mirror.abc.red`（同时代理 GitHub 与 release assets）。它只补全尚未设置的镜像，
+优先级为：显式 `--mirror` > 环境变量与配置项 > `--use-mirror` 内置默认值。
 
 也可以在 `/etc/yaginx/config.json` 的 `upgrade` 中持久配置镜像，之后每次升级都会自动使用：
 
 ```json
 "upgrade": {
-  "githubMirror": "https://github-mirror.abc.red",
-  "releaseAssetsMirror": "https://gh-release-assets.abc.red"
+  "mirror": "https://github-mirror.abc.red"
 }
 ```
 
 也可以临时通过环境变量指定（`sudo -E` 保留环境变量；`--package-only` 模式不读取配置文件，只读取环境变量）：
 
 ```bash
-export YAGINX_GITHUB_MIRROR=https://github-mirror.abc.red
-export YAGINX_RELEASE_ASSETS_MIRROR=https://gh-release-assets.abc.red
+export YAGINX_MIRROR=https://github-mirror.abc.red
 sudo -E yaginx upgrade --check --version <semver>
 ```
 

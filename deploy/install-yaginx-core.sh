@@ -3,13 +3,11 @@ set -Eeuo pipefail
 trap 'echo "install failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 github_base=https://github.com
-download_base=${YAGINX_GITHUB_MIRROR:-$github_base}
-download_base=${download_base%/}
-[[ "$download_base" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$ ]] || { echo "YAGINX_GITHUB_MIRROR must be an https:// URL" >&2; exit 1; }
 assets_base=https://release-assets.githubusercontent.com
-assets_mirror=${YAGINX_RELEASE_ASSETS_MIRROR:-}
-assets_mirror=${assets_mirror%/}
-[[ -z "$assets_mirror" || "$assets_mirror" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$ ]] || { echo "YAGINX_RELEASE_ASSETS_MIRROR must be an https:// URL" >&2; exit 1; }
+mirror_base=${YAGINX_MIRROR:-}
+while [[ "$mirror_base" == */ ]]; do mirror_base=${mirror_base%/}; done
+[[ -z "$mirror_base" || "$mirror_base" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$ ]] || { echo "YAGINX_MIRROR must be an https:// URL" >&2; exit 1; }
+download_base=${mirror_base:-$github_base}
 component=yaginx-core
 release_url=$download_base/abcred-labs/yaginx/releases/latest/download/latest-core-release.json
 package_prefix=$github_base/abcred-labs/yaginx/releases/download/v
@@ -22,16 +20,16 @@ command -v jq >/dev/null 2>&1 || { apt-get update; DEBIAN_FRONTEND=noninteractiv
 work=$(mktemp -d /tmp/yaginx-core-install.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 
-# Follows redirects one hop at a time so GitHub and release-asset redirects can be rewritten to their mirrors.
+# Follows redirects one hop at a time so GitHub and release-asset redirects can be rewritten to the mirror.
 fetch() {
   local url=$1 out=$2 hop location
   for hop in 1 2 3 4 5 6; do
     location=$(curl --fail --silent --show-error --retry 5 --retry-delay 3 --retry-all-errors --proto '=https' --tlsv1.2 -w '%{redirect_url}' -o "$out" "$url")
     test -n "$location" || return 0
     case "$location" in https://*) ;; *) echo "refusing non-HTTPS redirect" >&2; return 1;; esac
-    case "$location" in "$github_base"/*) location="$download_base${location#"$github_base"}";; esac
-    if test -n "$assets_mirror"; then
-      case "$location" in "$assets_base"/*) location="$assets_mirror${location#"$assets_base"}";; esac
+    if test -n "$mirror_base"; then
+      case "$location" in "$github_base"/*) location="$mirror_base${location#"$github_base"}";; esac
+      case "$location" in "$assets_base"/*) location="$mirror_base${location#"$assets_base"}";; esac
     fi
     url=$location
   done

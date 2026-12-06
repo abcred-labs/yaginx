@@ -76,7 +76,7 @@ Git SHA 和 SHA-256。脚本会在缺少时安装 `curl` 和 `jq`，首次安装
 | 网络 | 下载来源 | 需要设置的环境变量 |
 | --- | --- | --- |
 | 全球（可正常访问 GitHub） | `https://github.com`、`https://release-assets.githubusercontent.com` | 无 |
-| 中国大陆 | `https://github-mirror.abc.red`、`https://gh-release-assets.abc.red` | `YAGINX_GITHUB_MIRROR`、`YAGINX_RELEASE_ASSETS_MIRROR` |
+| 中国大陆 | `https://github-mirror.abc.red`（同时代理 GitHub 与 release assets） | `YAGINX_MIRROR` |
 
 ### 全球
 
@@ -101,15 +101,13 @@ curl -fsSL https://github.com/abcred-labs/yaginx/releases/latest/download/instal
 
 | 环境变量 | 镜像地址 | 替换的原始地址 |
 | --- | --- | --- |
-| `YAGINX_GITHUB_MIRROR` | `https://github-mirror.abc.red` | `https://github.com`（Release manifest 和包地址） |
-| `YAGINX_RELEASE_ASSETS_MIRROR` | `https://gh-release-assets.abc.red` | `https://release-assets.githubusercontent.com`（`.deb` 实际下载地址） |
+| `YAGINX_MIRROR` | `https://github-mirror.abc.red` | `https://github.com` 和 `https://release-assets.githubusercontent.com`（Release manifest、包地址及重定向） |
 
-先设置两个环境变量，再执行与全球相同的安装脚本。`sudo` 默认会清除环境变量，因此请以
+先设置镜像环境变量，再执行与全球相同的安装脚本。`sudo` 默认会清除环境变量，因此请以
 root 执行，或使用 `sudo -E bash`：
 
 ```bash
-export YAGINX_GITHUB_MIRROR=https://github-mirror.abc.red
-export YAGINX_RELEASE_ASSETS_MIRROR=https://gh-release-assets.abc.red
+export YAGINX_MIRROR=https://github-mirror.abc.red
 curl -fsSLO https://github.com/abcred-labs/yaginx/releases/latest/download/install-yaginx.sh
 less install-yaginx.sh
 sudo -E bash install-yaginx.sh
@@ -118,13 +116,12 @@ sudo -E bash install-yaginx.sh
 一行命令：
 
 ```bash
-export YAGINX_GITHUB_MIRROR=https://github-mirror.abc.red
-export YAGINX_RELEASE_ASSETS_MIRROR=https://gh-release-assets.abc.red
+export YAGINX_MIRROR=https://github-mirror.abc.red
 curl -fsSL https://github.com/abcred-labs/yaginx/releases/latest/download/install-yaginx.sh | sudo -E bash
 ```
 
 镜像只负责下载加速：脚本仍按 GitHub 原始地址校验包 URL，并用 manifest 中的 SHA-256 校验
-下载的 `.deb`，镜像返回的内容被篡改会被拒绝。两个变量都必须是 `https://` 地址。
+下载的 `.deb`，镜像返回的内容被篡改会被拒绝。镜像地址必须是 `https://` 地址。
 
 生产环境应优先使用固定版本，并保存校验记录：
 
@@ -218,11 +215,10 @@ sudo yaginx database status --config /etc/yaginx/config.json
 ```
 
 中国大陆服务器在线升级时，最简单的方式是给 `yaginx upgrade` 加 `--use-mirror`，自动使用内置的
-国内镜像（只补全尚未设置的镜像，显式参数、环境变量和配置项优先）。也可以先在
+国内镜像（`https://github-mirror.abc.red`，显式 `--mirror`、环境变量和配置项优先）。也可以先在
 `/etc/yaginx/config.json` 的 `upgrade` 中加入
-`"githubMirror": "https://github-mirror.abc.red"` 和
-`"releaseAssetsMirror": "https://gh-release-assets.abc.red"`，或执行升级命令时用
-`sudo -E` 传入 `YAGINX_GITHUB_MIRROR`、`YAGINX_RELEASE_ASSETS_MIRROR` 环境变量。
+`"mirror": "https://github-mirror.abc.red"`，或执行升级命令时用
+`sudo -E` 传入 `YAGINX_MIRROR` 环境变量。
 
 状态应为 `current-v2` 或 `current-v2-with-pending-migrations`。检查目标版本但不安装：
 
@@ -264,15 +260,15 @@ journalctl -u yaginx --since '15 minutes ago' --no-pager
 在服务器上以 root 执行（使用中国大陆镜像；`jq` 不是必需的）：
 
 ```bash
-GH=https://github-mirror.abc.red; AS=https://gh-release-assets.abc.red; V=$(curl -fsSL $GH/abcred-labs/yaginx/releases/latest/download/latest-release.json | grep -o '"version":"[^"]*"' | cut -d'"' -f4); U=$GH/abcred-labs/yaginx/releases/download/v$V/yaginx_${V}_amd64.deb; R=$(curl -sS -o /dev/null -w '%{redirect_url}' $U); [ -n "$R" ] && U=${R/https:\/\/release-assets.githubusercontent.com/$AS}; curl -fL --retry 5 -o /tmp/yaginx.deb "$U" && dpkg --force-confdef --force-confold -i /tmp/yaginx.deb && systemctl restart yaginx && sleep 8 && yaginx version && curl -s http://127.0.0.1:29090/health/ready; echo
+M=https://github-mirror.abc.red; V=$(curl -fsSL $M/abcred-labs/yaginx/releases/latest/download/latest-release.json | grep -o '"version":"[^"]*"' | cut -d'"' -f4); U=$M/abcred-labs/yaginx/releases/download/v$V/yaginx_${V}_amd64.deb; R=$(curl -sS -o /dev/null -w '%{redirect_url}' $U); [ -n "$R" ] && U=${R/https:\/\/release-assets.githubusercontent.com/$M}; curl -fL --retry 5 -o /tmp/yaginx.deb "$U" && dpkg --force-confdef --force-confold -i /tmp/yaginx.deb && systemctl restart yaginx && sleep 8 && yaginx version && curl -s http://127.0.0.1:29090/health/ready; echo
 ```
 
 说明：
 
-- 命令从镜像读取最新版本号，下载对应 `.deb`，并把 `release-assets.githubusercontent.com` 的重定向改写到资产镜像。
+- 命令从镜像读取最新版本号，下载对应 `.deb`，并把 `release-assets.githubusercontent.com` 的重定向改写到同一镜像。
 - `--force-confold` 保留现有 `/etc/yaginx/config.json`。
 - 任一步失败时后续步骤不会执行，服务保持原状。
-- 可访问 GitHub 的环境把 `GH` 改为 `https://github.com`，`AS` 改为 `https://release-assets.githubusercontent.com`。
+- 可访问 GitHub 的环境可直接把 `M` 替换为 `https://github.com` 并省略重定向改写（`curl -fL` 直接跟随重定向）。
 - 管理端口不是 `29090` 时，把最后的健康检查端口改为实际的 `ports.management`。
 - 最新版本号可能低于已安装版本，此时是降级；安装前先确认 `yaginx database status --config /etc/yaginx/config.json` 输出 `current-v2`。
 - 需要回退时重新安装旧版本 `.deb` 并重启；数据库迁移不可自动回滚，迁移后不要直接降级。

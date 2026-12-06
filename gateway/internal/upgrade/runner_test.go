@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -169,10 +170,10 @@ func TestGetRewritesGitHubAndReleaseAssetRedirectsToMirrors(t *testing.T) {
 	doer := &recordingDoer{responses: map[string]*http.Response{
 		"https://github-mirror.example.invalid/abcred-labs/yaginx/releases/latest/download/latest-release.json": redirect("https://github.com/abcred-labs/yaginx/releases/download/v1.2.3/latest-release.json"),
 		"https://github-mirror.example.invalid/abcred-labs/yaginx/releases/download/v1.2.3/latest-release.json": redirect("https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sig=abc"),
-		"https://assets-mirror.example.invalid/github-production-release-asset/1/2?sig=abc":                     {StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok"))},
+		"https://github-mirror.example.invalid/github-production-release-asset/1/2?sig=abc":                     {StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok"))},
 	}}
 	runner := &Runner{Client: doer}
-	cfg := Config{GitHubMirror: "https://github-mirror.example.invalid/", ReleaseAssetsMirror: "https://assets-mirror.example.invalid"}
+	cfg := Config{Mirror: "https://github-mirror.example.invalid/"}
 	response, err := runner.get(context.Background(), cfg, DefaultManifestURL)
 	if err != nil {
 		t.Fatalf("get err=%v requests=%q", err, doer.requests)
@@ -184,18 +185,16 @@ func TestGetRewritesGitHubAndReleaseAssetRedirectsToMirrors(t *testing.T) {
 }
 
 func TestLogMirrorsReportsConfiguredValues(t *testing.T) {
-	cfg := Config{GitHubMirror: "https://github-mirror.example.invalid", ReleaseAssetsMirror: "https://assets-mirror.example.invalid"}
+	cfg := Config{Mirror: "https://github-mirror.example.invalid"}
 	var out strings.Builder
 	(&Runner{}).logMirrors(cfg, &out, nil)
-	for _, want := range []string{cfg.GitHubMirror, cfg.ReleaseAssetsMirror} {
-		if !strings.Contains(out.String(), want) {
-			t.Fatalf("check output %q missing %q", out.String(), want)
-		}
+	if !strings.Contains(out.String(), cfg.Mirror) {
+		t.Fatalf("check output %q missing %q", out.String(), cfg.Mirror)
 	}
 	out.Reset()
 	logger := newOperationLogger(&out, "", time.Now)
 	(&Runner{}).logMirrors(cfg, &out, logger)
-	if !strings.Contains(out.String(), "stage=mirror.config") || !strings.Contains(out.String(), cfg.GitHubMirror) {
+	if !strings.Contains(out.String(), "stage=mirror.config") || !strings.Contains(out.String(), cfg.Mirror) {
 		t.Fatalf("logger output = %q", out.String())
 	}
 	out.Reset()
@@ -222,7 +221,7 @@ func TestGetWithoutMirrorsUsesOriginalURLs(t *testing.T) {
 func TestCheckUsesImmutableGitHubVersionManifest(t *testing.T) {
 	doer := &recordingDoer{responses: map[string]*http.Response{}}
 	runner := &Runner{Client: doer, GOOS: "linux", GOARCH: "amd64", Command: func(context.Context, string, ...string) ([]byte, error) { return []byte("1.2.2"), nil }}
-	_, _, _ = runner.Check(context.Background(), Config{ManifestURL: DefaultManifestURL, TargetVersion: "1.2.3", GitHubMirror: "https://github-mirror.example.invalid"}, io.Discard)
+	_, _, _ = runner.Check(context.Background(), Config{ManifestURL: DefaultManifestURL, TargetVersion: "1.2.3", Mirror: "https://github-mirror.example.invalid"}, io.Discard)
 	want := "https://github-mirror.example.invalid/abcred-labs/yaginx/releases/download/v1.2.3/release-manifest-1.2.3.json"
 	if len(doer.requests) != 1 || doer.requests[0] != want {
 		t.Fatalf("requests=%q want %q", doer.requests, want)
@@ -807,4 +806,126 @@ func TestFormatProgressReportsPercentSpeedAndETA(t *testing.T) {
 	if unknown := formatProgress(2048, -1, 2*time.Second); strings.Contains(unknown, "percent") || strings.Contains(unknown, "eta") {
 		t.Fatalf("unknown length must omit percent and eta: %q", unknown)
 	}
+}
+
+func TestCandidatePackagePreservedOnFailureAndReusedOnRetry(t *testing.T) {
+	const currentVersion = "0.1.1"
+	const targetVersion = "0.1.2"
+	installedVersion := currentVersion
+	server := newInstallServer(t, currentVersion, targetVersion, &installedVersion)
+	defer server.Close()
+
+	var downloadCount atomic.Int32
+	baseClient := server.Client()
+	countingClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(req.URL.Path, "/yaginx_"+targetVersion+"_amd64.deb") {
+				if downloadCount.Add(1) > 1 {
+					return nil, errors.New("unexpected second download of cached candidate")
+				}
+			}
+			return baseClient.Transport.RoundTrip(req)
+		}),
+	}
+
+	failDpkg := true
+	runner := &Runner{
+		Client: countingClient, GOOS: "linux", GOARCH: "amd64", Geteuid: func() int { return 0 }, Now: time.Now,
+		ReleaseRootURL: server.URL, Lock: func(_ string, action func() error) error { return action() },
+		Command: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			switch name {
+			case "dpkg-query":
+				return []byte(currentVersion), nil
+			case "systemctl":
+				return nil, nil
+			case "dpkg":
+				if failDpkg && !strings.Contains(args[len(args)-1], "rollback") {
+					return []byte("dpkg transient failure"), errors.New("exit status 1")
+				}
+				installedVersion = targetVersion
+				return nil, nil
+			default:
+				return nil, fmt.Errorf("unexpected command %s", name)
+			}
+		},
+	}
+	state := t.TempDir()
+	cfg := Config{
+		ManifestURL: server.URL + "/latest-release.json", LockFile: state + "/upgrade.lock", StateDirectory: state,
+		DownloadTimeout: time.Minute, ReadyURL: server.URL + "/health/ready", ReadyTimeout: time.Second,
+	}
+	if err := runner.InstallWithOptions(context.Background(), cfg, InstallOptions{}, io.Discard); err == nil {
+		t.Fatal("first upgrade unexpectedly succeeded")
+	}
+	cachedPath := filepath.Join(state, "candidate", "yaginx_"+targetVersion+"_amd64.deb")
+	if _, err := os.Stat(cachedPath); err != nil {
+		t.Fatalf("expected cached candidate package after failed upgrade: %v", err)
+	}
+
+	failDpkg = false
+	var retryOut strings.Builder
+	if err := runner.InstallWithOptions(context.Background(), cfg, InstallOptions{}, &retryOut); err != nil {
+		t.Fatalf("retry upgrade failed: %v", err)
+	}
+	if downloadCount.Load() != 1 {
+		t.Fatalf("candidate download count = %d, want 1", downloadCount.Load())
+	}
+	if !strings.Contains(retryOut.String(), "stage=candidate.cache") {
+		t.Fatalf("expected candidate.cache log on retry, got: %s", retryOut.String())
+	}
+	if _, err := os.Stat(cachedPath); !os.IsNotExist(err) {
+		t.Fatalf("expected cached candidate package to be removed after successful upgrade, stat err=%v", err)
+	}
+}
+
+func TestCorruptCachedCandidateIsRedownloaded(t *testing.T) {
+	const currentVersion = "0.1.1"
+	const targetVersion = "0.1.2"
+	installedVersion := currentVersion
+	server := newInstallServer(t, currentVersion, targetVersion, &installedVersion)
+	defer server.Close()
+
+	state := t.TempDir()
+	cachedDir := filepath.Join(state, "candidate")
+	if err := os.MkdirAll(cachedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cachedPath := filepath.Join(cachedDir, "yaginx_"+targetVersion+"_amd64.deb")
+	if err := os.WriteFile(cachedPath, []byte("corrupted-partial-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &Runner{
+		Client: server.Client(), GOOS: "linux", GOARCH: "amd64", Geteuid: func() int { return 0 }, Now: time.Now,
+		ReleaseRootURL: server.URL, Lock: func(_ string, action func() error) error { return action() },
+		Command: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			switch name {
+			case "dpkg-query":
+				return []byte(currentVersion), nil
+			case "systemctl":
+				return nil, nil
+			case "dpkg":
+				installedVersion = targetVersion
+				return nil, nil
+			default:
+				return nil, fmt.Errorf("unexpected command %s", name)
+			}
+		},
+	}
+	cfg := Config{
+		ManifestURL: server.URL + "/latest-release.json", LockFile: state + "/upgrade.lock", StateDirectory: state,
+		DownloadTimeout: time.Minute, ReadyURL: server.URL + "/health/ready", ReadyTimeout: time.Second,
+	}
+	if err := runner.InstallWithOptions(context.Background(), cfg, InstallOptions{}, io.Discard); err != nil {
+		t.Fatalf("upgrade with corrupt cache failed: %v", err)
+	}
+	if _, err := os.Stat(cachedPath); !os.IsNotExist(err) {
+		t.Fatalf("expected candidate package to be removed after successful upgrade, stat err=%v", err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
 }

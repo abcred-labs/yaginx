@@ -100,7 +100,7 @@ func TestManualUpgradeFlagsStillParse(t *testing.T) {
 	for _, args := range [][]string{
 		{"--check", "--version", "1.2.3"}, {"--version", "1.2.3"},
 		{"--migrate-database"}, {"--no-restart"}, {"--skip-preflight-health"},
-		{"--check", "--github-mirror", "https://github-mirror.example.invalid", "--release-assets-mirror", "https://assets-mirror.example.invalid"},
+		{"--check", "--mirror", "https://github-mirror.example.invalid"},
 		{"--check", "--use-mirror"},
 	} {
 		var stdout, stderr bytes.Buffer
@@ -147,27 +147,27 @@ func TestPackageOnlyUpgradeHasNoDatabaseErrorRecorder(t *testing.T) {
 	}
 }
 
-func TestApplyUpgradeMirrors(t *testing.T) {
-	const gh, assets = "https://gh.example.invalid", "https://assets.example.invalid"
+func TestApplyUpgradeMirror(t *testing.T) {
+	const custom = "https://mirror.example.invalid"
 	cases := []struct {
-		name                   string
-		cfg                    upgrade.Config
-		ghFlag, assetsFlag     string
-		useMirror              bool
-		wantGitHub, wantAssets string
+		name       string
+		cfg        upgrade.Config
+		mirrorFlag string
+		useMirror  bool
+		wantMirror string
 	}{
 		{name: "off by default"},
-		{name: "use-mirror fills defaults", useMirror: true, wantGitHub: upgrade.ChinaGitHubMirror, wantAssets: upgrade.ChinaReleaseAssetsMirror},
-		{name: "config values kept", cfg: upgrade.Config{GitHubMirror: gh}, useMirror: true, wantGitHub: gh, wantAssets: upgrade.ChinaReleaseAssetsMirror},
-		{name: "flag beats config and default", cfg: upgrade.Config{GitHubMirror: "https://old.example.invalid"}, ghFlag: gh, useMirror: true, wantGitHub: gh, wantAssets: upgrade.ChinaReleaseAssetsMirror},
-		{name: "flag without use-mirror", assetsFlag: assets, wantAssets: assets},
+		{name: "use-mirror fills default", useMirror: true, wantMirror: upgrade.ChinaMirror},
+		{name: "config value kept", cfg: upgrade.Config{Mirror: custom}, useMirror: true, wantMirror: custom},
+		{name: "flag beats config and default", cfg: upgrade.Config{Mirror: "https://old.example.invalid"}, mirrorFlag: custom, useMirror: true, wantMirror: custom},
+		{name: "flag without use-mirror", mirrorFlag: custom, wantMirror: custom},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := tc.cfg
-			applyUpgradeMirrors(&cfg, tc.ghFlag, tc.assetsFlag, tc.useMirror)
-			if cfg.GitHubMirror != tc.wantGitHub || cfg.ReleaseAssetsMirror != tc.wantAssets {
-				t.Fatalf("got github=%q assets=%q", cfg.GitHubMirror, cfg.ReleaseAssetsMirror)
+			applyUpgradeMirror(&cfg, tc.mirrorFlag, tc.useMirror)
+			if cfg.Mirror != tc.wantMirror {
+				t.Fatalf("got mirror=%q want=%q", cfg.Mirror, tc.wantMirror)
 			}
 		})
 	}

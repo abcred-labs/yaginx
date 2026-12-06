@@ -50,9 +50,8 @@ func runUpgrade(args []string, stdout, stderr io.Writer) int {
 	manifestURL := flags.String("manifest-url", "", "release manifest URL (package-only mode)")
 	stateDirectory := flags.String("state-directory", "", "upgrade state directory (package-only mode)")
 	lockFile := flags.String("lock-file", "", "upgrade lock file (package-only mode)")
-	githubMirror := flags.String("github-mirror", "", "GitHub mirror base URL (overrides upgrade.githubMirror and YAGINX_GITHUB_MIRROR)")
-	releaseAssetsMirror := flags.String("release-assets-mirror", "", "release assets mirror base URL (overrides upgrade.releaseAssetsMirror and YAGINX_RELEASE_ASSETS_MIRROR)")
-	useMirror := flags.Bool("use-mirror", false, "use the built-in mainland-China friendly download mirrors for any mirror not set explicitly")
+	mirror := flags.String("mirror", "", "download mirror base URL (overrides upgrade.mirror and YAGINX_MIRROR)")
+	useMirror := flags.Bool("use-mirror", false, "use the built-in mainland-China friendly download mirror if no mirror is set explicitly")
 	path := flags.String("config", runtimeConfigPath(), "runtime configuration")
 	if err := flags.Parse(args); err != nil || len(flags.Args()) != 0 {
 		return upgradeUsage(stderr)
@@ -68,7 +67,7 @@ func runUpgrade(args []string, stdout, stderr io.Writer) int {
 	var cfg loadedUpgradeConfig
 	var err error
 	if *packageOnly {
-		cfg.Config = upgrade.Config{ManifestURL: *manifestURL, LockFile: *lockFile, StateDirectory: *stateDirectory, DownloadTimeout: 30 * time.Minute, GitHubMirror: os.Getenv("YAGINX_GITHUB_MIRROR"), ReleaseAssetsMirror: os.Getenv("YAGINX_RELEASE_ASSETS_MIRROR")}
+		cfg.Config = upgrade.Config{ManifestURL: *manifestURL, LockFile: *lockFile, StateDirectory: *stateDirectory, DownloadTimeout: 30 * time.Minute, Mirror: strings.TrimSpace(os.Getenv("YAGINX_MIRROR"))}
 		if cfg.Config.ManifestURL == "" {
 			cfg.Config.ManifestURL = upgrade.DefaultManifestURL
 		}
@@ -89,7 +88,7 @@ func runUpgrade(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "configuration warning: %s\n", warning)
 	}
 	cfg.Config.TargetVersion = strings.TrimSpace(*targetVersion)
-	applyUpgradeMirrors(&cfg.Config, *githubMirror, *releaseAssetsMirror, *useMirror)
+	applyUpgradeMirror(&cfg.Config, *mirror, *useMirror)
 	runner := upgrade.New()
 	if *migrateDatabase {
 		executable, executableErr := os.Executable()
@@ -119,23 +118,15 @@ func runUpgrade(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// applyUpgradeMirrors resolves the download mirrors. Precedence per mirror:
-// explicit flag, then the value already loaded from configuration or the
-// environment, then (only with --use-mirror) the built-in China mirror.
-func applyUpgradeMirrors(cfg *upgrade.Config, githubFlag, assetsFlag string, useMirror bool) {
-	if value := strings.TrimSpace(githubFlag); value != "" {
-		cfg.GitHubMirror = value
+// applyUpgradeMirror resolves the download mirror. Precedence:
+// explicit --mirror flag, then the value already loaded from configuration or
+// the environment, then (only with --use-mirror) the built-in China mirror.
+func applyUpgradeMirror(cfg *upgrade.Config, mirrorFlag string, useMirror bool) {
+	if value := strings.TrimSpace(mirrorFlag); value != "" {
+		cfg.Mirror = value
 	}
-	if value := strings.TrimSpace(assetsFlag); value != "" {
-		cfg.ReleaseAssetsMirror = value
-	}
-	if useMirror {
-		if cfg.GitHubMirror == "" {
-			cfg.GitHubMirror = upgrade.ChinaGitHubMirror
-		}
-		if cfg.ReleaseAssetsMirror == "" {
-			cfg.ReleaseAssetsMirror = upgrade.ChinaReleaseAssetsMirror
-		}
+	if useMirror && cfg.Mirror == "" {
+		cfg.Mirror = upgrade.ChinaMirror
 	}
 }
 
@@ -202,7 +193,7 @@ func upgradeConfig(path string) (loadedUpgradeConfig, error) {
 	if err != nil {
 		return loadedUpgradeConfig{}, err
 	}
-	return loadedUpgradeConfig{Config: upgrade.Config{ManifestURL: runtime.String("upgrade", "manifestURL"), LockFile: runtime.String("upgrade", "lockFile"), StateDirectory: runtime.String("upgrade", "stateDirectory"), DownloadTimeout: timeout, ReadyTimeout: readyTimeout, ReadyURL: readyURL, GitHubMirror: runtime.String("upgrade", "githubMirror"), ReleaseAssetsMirror: runtime.String("upgrade", "releaseAssetsMirror")}, Runtime: runtime}, nil
+	return loadedUpgradeConfig{Config: upgrade.Config{ManifestURL: runtime.String("upgrade", "manifestURL"), LockFile: runtime.String("upgrade", "lockFile"), StateDirectory: runtime.String("upgrade", "stateDirectory"), DownloadTimeout: timeout, ReadyTimeout: readyTimeout, ReadyURL: readyURL, Mirror: runtime.String("upgrade", "mirror")}, Runtime: runtime}, nil
 }
 
 func localReadyURL(address, path string) (string, error) {
@@ -290,6 +281,6 @@ func upgradeSystemCommand(ctx context.Context, name string, args ...string) ([]b
 	return upgrade.New().Command(ctx, name, args...)
 }
 func upgradeUsage(stderr io.Writer) int {
-	fmt.Fprintln(stderr, "usage: yaginx upgrade [--check] [--version <semver>] [--migrate-database] [--skip-preflight-health] [--no-restart] [--package-only] [--manifest-url <url>] [--use-mirror] [--github-mirror <url>] [--release-assets-mirror <url>] [--state-directory <dir>] [--lock-file <file>] [--config <file>] | verify --candidate <file> | rollback --current <file> --previous <file>")
+	fmt.Fprintln(stderr, "usage: yaginx upgrade [--check] [--version <semver>] [--migrate-database] [--skip-preflight-health] [--no-restart] [--package-only] [--manifest-url <url>] [--use-mirror] [--mirror <url>] [--state-directory <dir>] [--lock-file <file>] [--config <file>] | verify --candidate <file> | rollback --current <file> --previous <file>")
 	return 2
 }

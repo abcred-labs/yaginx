@@ -139,3 +139,35 @@ func TestUpgradeCompatibilityStillRejectsUnknownFields(t *testing.T) {
 		t.Fatal("unknown shared upgrade field was accepted")
 	}
 }
+
+func TestLegacyMirrorFieldsMigratedWithWarnings(t *testing.T) {
+	values := map[string]any{
+		"configVersion": 1,
+		"database":      map[string]any{"dsn": "postgres://localhost/yaginx"},
+		"upgrade": map[string]any{
+			"githubMirror":        "https://github-mirror.abc.red",
+			"releaseAssetsMirror": "https://gh-release-assets.abc.red",
+		},
+	}
+	raw, _ := json.Marshal(values)
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadRuntime(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.String("upgrade", "mirror") != "https://github-mirror.abc.red" {
+		t.Fatalf("migrated upgrade.mirror = %q", loaded.String("upgrade", "mirror"))
+	}
+	upgradeSection := loaded.Values["upgrade"].(map[string]any)
+	for _, key := range []string{"githubMirror", "releaseAssetsMirror"} {
+		if _, exists := upgradeSection[key]; exists {
+			t.Fatalf("legacy upgrade.%s remains: %#v", key, upgradeSection)
+		}
+	}
+	if len(loaded.Warnings) != 2 {
+		t.Fatalf("warnings=%v", loaded.Warnings)
+	}
+}

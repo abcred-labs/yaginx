@@ -25,11 +25,9 @@ Upgrades are manual: first run `yaginx upgrade --check --version <semver>`, then
 `sudo yaginx upgrade --version <semver>` during a maintenance window. Database
 migrations require the administrator to explicitly add `--migrate-database`.
 Behind the Great Firewall, add `--use-mirror` to use the built-in mainland-China
-mirrors (`https://github-mirror.abc.red` and `https://gh-release-assets.abc.red`).
-It only fills mirrors that are not already set; explicit
-`--github-mirror <url>` / `--release-assets-mirror <url>` take precedence, then
-`YAGINX_GITHUB_MIRROR` / `YAGINX_RELEASE_ASSETS_MIRROR` and the `upgrade.*Mirror`
-settings.
+mirror (`https://github-mirror.abc.red`) for both GitHub and release assets.
+It only fills the mirror if not already set; explicit `--mirror <url>` takes
+precedence, then `YAGINX_MIRROR` and the `upgrade.mirror` setting.
 Automatic upgrade timers and CLI controls have been removed; see the
 [migration runbook](docs/go-version-new-install-runbook.md#removing-the-legacy-upgrade-timer)
 for older installations.
@@ -56,16 +54,15 @@ release does not publish arm64 packages and release artifacts are not signed.
    curl -fsSL https://github.com/abcred-labs/yaginx/releases/latest/download/install-yaginx.sh | bash
    ```
 
-   **Mainland China:** set the two download mirrors first, then run the same
+   **Mainland China:** set the download mirror first, then run the same
    installer:
 
    ```bash
-   export YAGINX_GITHUB_MIRROR=https://github-mirror.abc.red
-   export YAGINX_RELEASE_ASSETS_MIRROR=https://gh-release-assets.abc.red
+   export YAGINX_MIRROR=https://github-mirror.abc.red
    curl -fsSL https://github.com/abcred-labs/yaginx/releases/latest/download/install-yaginx.sh | bash
    ```
 
-   The mirrors only speed up downloads; package URLs and SHA-256 checksums are
+   The mirror only speeds up downloads; package URLs and SHA-256 checksums are
    still verified against the GitHub release. See the
    [installation guide](docs/installation-guide.md) for details.
 2. Create an empty PostgreSQL database and application role. The setup wizard
