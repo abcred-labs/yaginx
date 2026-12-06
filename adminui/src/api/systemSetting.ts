@@ -21,8 +21,25 @@ export const saveSmtpSetting = (data: SmtpSettings): Promise<IApiRspEnvelop<bool
 export const testSendSmtpSetting = (data: { email: string }): Promise<IApiRspEnvelop<boolean>> =>
   FetchJson({ url: '/api/system_setting/smtp/test_send', method: 'POST', data });
 
+export interface RuntimeSettingOverride {
+  value: any;
+  updatedAt?: number | null;
+}
+
+export interface RuntimeSettingSpec {
+  key: string;
+  path: string[];
+  group: string;
+  valueType: string;
+  applyMode: "reload" | "restart";
+  default?: any;
+}
+
 export interface RuntimeSetting {
   config: Record<string, any>;
+  defaults?: Record<string, any>;
+  overrides?: Record<string, RuntimeSettingOverride>;
+  specs?: RuntimeSettingSpec[];
   revision: string;
   updatedAt: number | null;
   applyMode: "reload" | "restart";
@@ -50,6 +67,17 @@ export const saveRuntimeSetting = (data: {
   restart: boolean;
 }): Promise<IApiRspEnvelop<RuntimeSetting | null>> =>
   FetchJson({ url: '/api/system_setting/runtime', method: 'POST', data });
+
+export const patchRuntimeSetting = (data: {
+  values?: Record<string, any>;
+  resetKeys?: string[];
+  expectedRevision?: string | null;
+  restart?: boolean;
+}): Promise<IApiRspEnvelop<RuntimeSetting | null>> =>
+  FetchJson({ url: '/api/system_setting/runtime', method: 'PATCH', data });
+
+export const restartRuntimeNodes = (): Promise<IApiRspEnvelop<RuntimeSettingStatus>> =>
+  FetchJson({ url: '/api/system_setting/runtime/restart', method: 'POST' });
 
 export const getRuntimeSettingStatus = (): Promise<IApiRspEnvelop<RuntimeSettingStatus>> =>
   FetchJson({ url: '/api/system_setting/runtime/status', method: 'GET' });

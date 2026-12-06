@@ -2,7 +2,6 @@
 package core
 
 import (
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -176,13 +175,6 @@ func (r Runtime) Build() (*proxy.Runtime, *listeners.Config, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, site := range r.Snapshot.Sites {
-		for _, host := range site.Hosts {
-			if _, err := manager.GetCertificate(&tls.ClientHelloInfo{ServerName: serverName(host)}); err != nil {
-				return nil, nil, fmt.Errorf("core TLS certificate for %q: %w", host, err)
-			}
-		}
-	}
 	business, err := proxy.NewConfigured(&r.Snapshot, settings)
 	if err != nil {
 		return nil, nil, fmt.Errorf("core proxy settings: %w", err)
@@ -276,17 +268,15 @@ func validateAddress(name, address string) error {
 }
 
 func loadCertificates(values []Certificate) (*certificates.Manager, error) {
-	if len(values) == 0 {
-		return nil, fmt.Errorf("core runtime has no certificates")
-	}
 	entries := make([]certificates.Entry, 0, len(values))
+	now := time.Now()
 	for _, value := range values {
 		entry, err := certificates.ParsePEM(value.ChainPEM, value.KeyPEM, nil)
 		if err != nil {
 			return nil, fmt.Errorf("decode core certificate: %w", err)
 		}
-		if !entry.NotAfter.After(time.Now()) {
-			return nil, fmt.Errorf("core certificate is expired")
+		if !entry.NotAfter.After(now) {
+			continue
 		}
 		entries = append(entries, entry)
 	}
@@ -306,11 +296,4 @@ func requiredDuration(name, value string) (time.Duration, error) {
 		return 0, fmt.Errorf("%s: %w", name, err)
 	}
 	return duration, nil
-}
-
-func serverName(host string) string {
-	if value, _, err := net.SplitHostPort(host); err == nil {
-		return strings.Trim(value, "[]")
-	}
-	return strings.Trim(strings.TrimSpace(host), "[]")
 }

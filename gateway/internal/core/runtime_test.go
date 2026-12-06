@@ -5,9 +5,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -125,6 +127,72 @@ func TestRunValidateNeedsOnlySnapshot(t *testing.T) {
 	}
 }
 
+func TestBuildAllowsSitesWithoutCertificates(t *testing.T) {
+	ports := testPorts(t)
+	chain, key := selfSignedPEM(t, "certified.example.invalid")
+	entry, err := certificates.ParsePEM(chain, key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := NewRuntime(
+		&proxy.Snapshot{
+			Revision: 15,
+			Sites: []proxy.Site{
+				{Hosts: []string{"certified.example.invalid"}, Destination: "http://127.0.0.1:1"},
+				{Hosts: []string{"uncertified.example.invalid"}, Destination: "http://127.0.0.1:2"},
+			},
+		},
+		[]certificates.Entry{entry},
+		ListenerPlan{HTTP: ports[0], ProxyHTTP: ports[1], HTTPS: ports[2], ProxyHTTPS: ports[3], TrustedCIDRs: []string{"127.0.0.0/8"}, RequireProxyProtocol: true, HeaderTimeout: "1s", HTTP3MaxIdleTimeout: "1s"},
+		proxy.DefaultSettings(),
+	)
+	if err != nil {
+		t.Fatalf("NewRuntime rejected snapshot with uncertified host: %v", err)
+	}
+	_, config, err := value.Build()
+	if err != nil {
+		t.Fatalf("Build failed: %v", err)
+	}
+	if _, err := config.TLS.GetCertificate(&tls.ClientHelloInfo{ServerName: "certified.example.invalid"}); err != nil {
+		t.Fatalf("expected certificate for certified host, got err=%v", err)
+	}
+	if _, err := config.TLS.GetCertificate(&tls.ClientHelloInfo{ServerName: "uncertified.example.invalid"}); !errors.Is(err, certificates.ErrUnknownSNI) {
+		t.Fatalf("expected ErrUnknownSNI for uncertified host, got err=%v", err)
+	}
+}
+
+func TestBuildAllowsEmptyOrExpiredCertificates(t *testing.T) {
+	ports := testPorts(t)
+	plan := ListenerPlan{HTTP: ports[0], ProxyHTTP: ports[1], HTTPS: ports[2], ProxyHTTPS: ports[3], TrustedCIDRs: []string{"127.0.0.0/8"}, RequireProxyProtocol: true, HeaderTimeout: "1s", HTTP3MaxIdleTimeout: "1s"}
+	snapshot := &proxy.Snapshot{Sites: []proxy.Site{{Hosts: []string{"http-only.example.invalid"}, Destination: "http://127.0.0.1:1"}}}
+
+	httpOnly, err := NewRuntime(snapshot, nil, plan, proxy.DefaultSettings())
+	if err != nil {
+		t.Fatalf("NewRuntime rejected HTTP-only snapshot without certificates: %v", err)
+	}
+	if _, _, err := httpOnly.Build(); err != nil {
+		t.Fatalf("Build failed for HTTP-only snapshot: %v", err)
+	}
+
+	expiredChain, expiredKey := selfSignedPEMWithWindow(t, "expired.example.invalid", time.Now().Add(-2*time.Hour), time.Now().Add(-time.Hour))
+	validChain, validKey := selfSignedPEM(t, "valid.example.invalid")
+	httpOnly.Certificates = []Certificate{
+		{ChainPEM: expiredChain, KeyPEM: expiredKey},
+		{ChainPEM: validChain, KeyPEM: validKey},
+	}
+	httpOnly.Snapshot.Sites = append(httpOnly.Snapshot.Sites, proxy.Site{Hosts: []string{"valid.example.invalid"}, Destination: "http://127.0.0.1:2"})
+	_, config, err := httpOnly.Build()
+	if err != nil {
+		t.Fatalf("Build failed when one certificate is expired: %v", err)
+	}
+	if _, err := config.TLS.GetCertificate(&tls.ClientHelloInfo{ServerName: "valid.example.invalid"}); err != nil {
+		t.Fatalf("expected valid certificate to remain active, got err=%v", err)
+	}
+	if _, err := config.TLS.GetCertificate(&tls.ClientHelloInfo{ServerName: "expired.example.invalid"}); !errors.Is(err, certificates.ErrUnknownSNI) {
+		t.Fatalf("expected expired certificate to be skipped, got err=%v", err)
+	}
+}
+
 func validRuntime(t *testing.T) Runtime {
 	t.Helper()
 	ports := testPorts(t)
@@ -161,13 +229,18 @@ func testPorts(t *testing.T) []string {
 
 func selfSignedPEM(t *testing.T, name string) ([]byte, []byte) {
 	t.Helper()
+	return selfSignedPEMWithWindow(t, name, time.Now().Add(-time.Minute), time.Now().Add(time.Hour))
+}
+
+func selfSignedPEMWithWindow(t *testing.T, name string, notBefore, notAfter time.Time) ([]byte, []byte) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name}, DNSNames: []string{name},
-		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour),
+		NotBefore: notBefore, NotAfter: notAfter,
 		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)

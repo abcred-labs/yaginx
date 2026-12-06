@@ -335,6 +335,16 @@ func (s fixtureStore) SetRuntimeSetting(context.Context, management.RuntimeSetti
 	value, err := fixtureValue[management.RuntimeSetting](s.value, nil)
 	return &value, err
 }
+func (s fixtureStore) PatchRuntimeSettings(context.Context, management.RuntimeSettingPatchRequest) (*management.RuntimeSetting, error) {
+	if s.value == nil || s.err != nil {
+		return nil, s.err
+	}
+	value, err := fixtureValue[management.RuntimeSetting](s.value, nil)
+	return &value, err
+}
+func (s fixtureStore) RestartRuntimeNodes(context.Context) (management.RuntimeSettingStatus, error) {
+	return fixtureValue[management.RuntimeSettingStatus](s.value, s.err)
+}
 func (s fixtureStore) RuntimeSettingStatus(context.Context) (management.RuntimeSettingStatus, error) {
 	return fixtureValue[management.RuntimeSettingStatus](s.value, s.err)
 }

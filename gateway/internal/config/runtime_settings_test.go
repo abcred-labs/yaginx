@@ -123,3 +123,42 @@ func TestMigrateFileToBootstrapBacksUpAndIsIdempotent(t *testing.T) {
 		t.Fatalf("backup changed on second migration")
 	}
 }
+
+func TestApplySharedRuntimeDeepMergesMissingDefaults(t *testing.T) {
+	values := map[string]any{
+		"configVersion": float64(1),
+		"database":      map[string]any{"dsn": "postgres://test@127.0.0.1/test"},
+	}
+	if err := applyRuntimeDefaults(values); err != nil {
+		t.Fatal(err)
+	}
+	shared := map[string]any{
+		"listeners": map[string]any{
+			"proxyProtocol": map[string]any{
+				"trustedCIDRs": []any{"10.0.0.0/8"},
+			},
+		},
+		"security": map[string]any{
+			"sessionSeconds": float64(900),
+		},
+	}
+	if err := ApplySharedRuntime(shared, values); err != nil {
+		t.Fatalf("ApplySharedRuntime failed: %v", err)
+	}
+	doc := RuntimeDocument{Values: values}
+	if got, err := doc.Duration("listeners.proxyProtocol", "headerTimeout"); err != nil || got.String() != "30s" {
+		t.Fatalf("listeners.proxyProtocol.headerTimeout = (%v, %v), want 30s", got, err)
+	}
+	if !doc.Bool("listeners.proxyProtocol", "requiredOnProxyListeners") {
+		t.Fatal("listeners.proxyProtocol.requiredOnProxyListeners was wiped")
+	}
+	if got := doc.Strings("listeners.proxyProtocol", "trustedCIDRs"); len(got) != 1 || got[0] != "10.0.0.0/8" {
+		t.Fatalf("listeners.proxyProtocol.trustedCIDRs = %#v, want [10.0.0.0/8]", got)
+	}
+	if got := doc.Int("security", "sessionSeconds"); got != 900 {
+		t.Fatalf("security.sessionSeconds = %d, want 900", got)
+	}
+	if got := doc.Int("security", "idleTimeoutSeconds"); got != 7200 {
+		t.Fatalf("security.idleTimeoutSeconds = %d, want 7200", got)
+	}
+}

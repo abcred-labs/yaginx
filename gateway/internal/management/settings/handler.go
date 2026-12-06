@@ -20,6 +20,8 @@ type Store interface {
 	TestSMTP(context.Context, string) error
 	GetRuntimeSetting(context.Context) (*management.RuntimeSetting, error)
 	SetRuntimeSetting(context.Context, management.RuntimeSettingUpsertRequest) (*management.RuntimeSetting, error)
+	PatchRuntimeSettings(context.Context, management.RuntimeSettingPatchRequest) (*management.RuntimeSetting, error)
+	RestartRuntimeNodes(context.Context) (management.RuntimeSettingStatus, error)
 	RuntimeSettingStatus(context.Context) (management.RuntimeSettingStatus, error)
 }
 
@@ -34,6 +36,8 @@ func (h Handler) Routes(r chi.Router) {
 	r.Post("/system_setting/smtp/test_send", h.TestSMTP)
 	r.Get("/system_setting/runtime", h.GetRuntime)
 	r.Post("/system_setting/runtime", h.UpsertRuntime)
+	r.Patch("/system_setting/runtime", h.PatchRuntime)
+	r.Post("/system_setting/runtime/restart", h.RestartRuntime)
 	r.Get("/system_setting/runtime/status", h.RuntimeStatus)
 	r.Get("/system_setting/runtime/access-context", h.RuntimeAccessContext)
 }
@@ -69,11 +73,20 @@ func (h Handler) GetRuntime(w http.ResponseWriter, r *http.Request) {
 
 func (h Handler) UpsertRuntime(w http.ResponseWriter, r *http.Request) {
 	input, err := management.DecodeTypedJSONBody[management.RuntimeSettingUpsertRequest](r.Body, h.BodyMax)
-	if err == nil {
-		err = config.ValidateSharedRuntime(input.Config)
+	if err != nil {
+		err = fmt.Errorf("%w: %w", management.ErrInvalid, err)
 	}
 	if err == nil {
-		input.Config, err = config.NormalizeSharedRuntime(input.Config)
+		if validateErr := config.ValidateSharedRuntime(input.Config); validateErr != nil {
+			err = fmt.Errorf("%w: %w", management.ErrInvalid, validateErr)
+		}
+	}
+	if err == nil {
+		var normErr error
+		input.Config, normErr = config.NormalizeSharedRuntime(input.Config)
+		if normErr != nil {
+			err = fmt.Errorf("%w: %w", management.ErrInvalid, normErr)
+		}
 	}
 	// Management CIDRs are node-local configuration and are deliberately not
 	// persisted through the shared runtime endpoint.
@@ -81,6 +94,26 @@ func (h Handler) UpsertRuntime(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		out, err = h.Store.SetRuntimeSetting(r.Context(), input)
 	}
+	management.RespondStore(w, out, err)
+}
+
+func (h Handler) PatchRuntime(w http.ResponseWriter, r *http.Request) {
+	input, err := management.DecodeTypedJSONBody[management.RuntimeSettingPatchRequest](r.Body, h.BodyMax)
+	if err != nil {
+		err = fmt.Errorf("%w: %w", management.ErrInvalid, err)
+	}
+	if err == nil && len(input.Values) == 0 && len(input.ResetKeys) == 0 {
+		err = fmt.Errorf("%w: values or resetKeys is required", management.ErrInvalid)
+	}
+	var out *management.RuntimeSetting
+	if err == nil {
+		out, err = h.Store.PatchRuntimeSettings(r.Context(), input)
+	}
+	management.RespondStore(w, out, err)
+}
+
+func (h Handler) RestartRuntime(w http.ResponseWriter, r *http.Request) {
+	out, err := h.Store.RestartRuntimeNodes(r.Context())
 	management.RespondStore(w, out, err)
 }
 

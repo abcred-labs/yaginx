@@ -1026,6 +1026,41 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '500': { $ref: '#/components/responses/InternalError' }
         '503': { $ref: '#/components/responses/Unavailable' }
+    patch:
+      tags: [system_setting]
+      operationId: runtimeSettingPatch
+      x-go-handler: internal/management/settings.Handler.PatchRuntime
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RuntimeSettingPatchRequest' }
+      responses:
+        '200':
+          description: Shared runtime configuration keys updated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RuntimeSettingEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/system_setting/runtime/restart:
+    post:
+      tags: [system_setting]
+      operationId: runtimeSettingRestart
+      x-go-handler: internal/management/settings.Handler.RestartRuntime
+      responses:
+        '200':
+          description: Rolling restart queued for active nodes.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RuntimeSettingStatusEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
   /api/system_setting/runtime/status:
     get:
       tags: [system_setting]
@@ -2952,6 +2987,24 @@ components:
       description: email is required.
       properties:
         email: { type: [string, 'null'], default: null }
+    RuntimeSettingOverride:
+      type: object
+      additionalProperties: false
+      required: [value]
+      properties:
+        value: {}
+        updatedAt: { oneOf: [{ $ref: '#/components/schemas/EpochSeconds' }, { type: 'null' }] }
+    RuntimeSettingSpec:
+      type: object
+      additionalProperties: false
+      required: [key, path, group, valueType, applyMode]
+      properties:
+        key: { type: string }
+        path: { type: array, items: { type: string } }
+        group: { type: string }
+        valueType: { type: string }
+        applyMode: { type: string, enum: [reload, restart] }
+        default: {}
     RuntimeSetting:
       type: object
       additionalProperties: false
@@ -2960,6 +3013,15 @@ components:
         config:
           type: object
           additionalProperties: true
+        defaults:
+          type: object
+          additionalProperties: true
+        overrides:
+          type: object
+          additionalProperties: { $ref: '#/components/schemas/RuntimeSettingOverride' }
+        specs:
+          type: array
+          items: { $ref: '#/components/schemas/RuntimeSettingSpec' }
         revision: { $ref: '#/components/schemas/Int64String' }
         updatedAt: { oneOf: [{ $ref: '#/components/schemas/EpochSeconds' }, { type: 'null' }] }
         applyMode: { type: string, enum: [reload, restart] }
@@ -2982,6 +3044,19 @@ components:
         expectedRevision:
           oneOf: [{ $ref: '#/components/schemas/Int64String' }, { type: 'null' }]
         restart: { type: boolean, default: true }
+    RuntimeSettingPatchRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        values:
+          type: object
+          additionalProperties: true
+        resetKeys:
+          type: array
+          items: { type: string }
+        expectedRevision:
+          oneOf: [{ $ref: '#/components/schemas/Int64String' }, { type: 'null' }]
+        restart: { type: boolean, default: false }
     RuntimeSettingStatus:
       type: object
       additionalProperties: false

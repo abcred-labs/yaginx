@@ -100,16 +100,23 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		fmt.Fprintf(stderr, "load shared runtime settings: %v\n", err)
 		return 1
 	}
-	if runtimeSetting == nil {
+	if runtimeSetting == nil || runtimeSetting.UpdatedAt == nil {
 		shared, extractErr := config.ExtractSharedRuntime(cfg.Values)
 		if extractErr != nil {
 			fmt.Fprintf(stderr, "extract shared runtime settings: %v\n", extractErr)
 			return 1
 		}
-		runtimeSetting, err = store.SetRuntimeSetting(ctx, management.RuntimeSettingUpsertRequest{Config: shared})
-		if err != nil {
-			fmt.Fprintf(stderr, "initialize shared runtime settings: %v\n", err)
+		diff, diffErr := config.DiffSharedRuntimeToKV(shared)
+		if diffErr != nil {
+			fmt.Fprintf(stderr, "extract shared runtime settings: %v\n", diffErr)
 			return 1
+		}
+		if len(diff) > 0 {
+			runtimeSetting, err = store.PatchRuntimeSettings(ctx, management.RuntimeSettingPatchRequest{Values: diff})
+			if err != nil {
+				fmt.Fprintf(stderr, "initialize shared runtime settings: %v\n", err)
+				return 1
+			}
 		}
 		if err := config.MigrateFileToBootstrap(*path, cfg.Values); err != nil {
 			fmt.Fprintf(stderr, "migrate local configuration to bootstrap: %v\n", err)

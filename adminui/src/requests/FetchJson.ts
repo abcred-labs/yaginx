@@ -80,6 +80,7 @@ async function performRequest<T>({
   switch (method) {
     case "POST":
     case "PUT":
+    case "PATCH":
       if (!data) {
         data = {};
       }

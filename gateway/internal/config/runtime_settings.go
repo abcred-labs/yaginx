@@ -11,8 +11,9 @@ import (
 	"yaginx-gateway/internal/platform/atomicfile"
 )
 
-// RuntimeSettingKey is the single PostgreSQL setting used for shared runtime
-// configuration. Keeping the payload as one document makes updates atomic.
+// RuntimeSettingKey is the legacy monolithic PostgreSQL setting key for shared
+// runtime configuration, retained for backward-compatible reads and automatic
+// migration into independent runtime.* rows on write.
 const RuntimeSettingKey = "runtime"
 
 // SharedRuntimeSections are the configuration domains safe to share between
@@ -118,38 +119,85 @@ func ApplySharedRuntime(document map[string]any, values map[string]any) error {
 	removeLegacyAutomaticUpgrade(document)
 	removeLegacyAutomaticUpgrade(values)
 	for _, name := range SharedRuntimeSections {
-		if value, ok := document[name]; ok {
-			if name == "management" {
-				values[name] = value
-				continue
-			}
-			if name == "listeners" {
-				incoming, ok := value.(map[string]any)
-				if !ok {
-					return fmt.Errorf("runtime setting listeners must be an object")
-				}
-				if proxy, ok := incoming["proxyProtocol"]; ok {
-					section(values, "listeners")["proxyProtocol"] = proxy
-				}
-				continue
-			}
-			if name == "observability" {
-				incoming, ok := value.(map[string]any)
-				if !ok {
-					return fmt.Errorf("runtime setting observability must be an object")
-				}
-				local := section(values, name)
-				for key, setting := range incoming {
-					if key != "allowedCIDRs" {
-						local[key] = setting
-					}
-				}
-				continue
-			}
-			values[name] = value
+		value, ok := document[name]
+		if !ok {
+			continue
 		}
+		incoming, ok := value.(map[string]any)
+		if !ok {
+			return fmt.Errorf("runtime setting %s must be an object", name)
+		}
+		if name == "listeners" {
+			if proxy, exists := incoming["proxyProtocol"]; exists {
+				proxyMap, ok := proxy.(map[string]any)
+				if !ok {
+					return fmt.Errorf("runtime setting listeners.proxyProtocol must be an object")
+				}
+				deepAssign(section(values, "listeners.proxyProtocol"), proxyMap)
+			}
+			continue
+		}
+		if name == "observability" {
+			local := section(values, name)
+			for key, setting := range incoming {
+				if key == "allowedCIDRs" {
+					continue
+				}
+				assignKey(local, key, setting)
+			}
+			continue
+		}
+		deepAssign(section(values, name), incoming)
+	}
+	if err := applyRuntimeDefaults(values); err != nil {
+		return err
 	}
 	return validateRuntime(values)
+}
+
+func deepAssign(dst, src map[string]any) {
+	for key, value := range src {
+		assignKey(dst, key, value)
+	}
+}
+
+func assignKey(dst map[string]any, key string, value any) {
+	if srcMap, ok := value.(map[string]any); ok {
+		if dstMap, ok := dst[key].(map[string]any); ok {
+			deepAssign(dstMap, srcMap)
+			return
+		}
+		copied := make(map[string]any, len(srcMap))
+		deepAssign(copied, srcMap)
+		dst[key] = copied
+		return
+	}
+	dst[key] = cloneAny(value)
+}
+
+func cloneAny(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for k, v := range typed {
+			out[k] = cloneAny(v)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, v := range typed {
+			out[i] = cloneAny(v)
+		}
+		return out
+	case []string:
+		out := make([]any, len(typed))
+		for i, v := range typed {
+			out[i] = v
+		}
+		return out
+	default:
+		return value
+	}
 }
 
 // ValidateSharedRuntime validates an API payload without requiring callers to

@@ -386,17 +386,41 @@ type SMTPTestSendRequest struct {
 	Email string `json:"email"`
 }
 
+type RuntimeSettingOverride struct {
+	Value     any    `json:"value"`
+	UpdatedAt *int64 `json:"updatedAt,omitempty"`
+}
+
+type RuntimeSettingSpec struct {
+	Key       string   `json:"key"`
+	Path      []string `json:"path"`
+	Group     string   `json:"group"`
+	ValueType string   `json:"valueType"`
+	ApplyMode string   `json:"applyMode"`
+	Default   any      `json:"default,omitempty"`
+}
+
 type RuntimeSetting struct {
 	// Configuration compatibility warnings are local diagnostics, not API fields.
-	Warnings  []string       `json:"-"`
-	Config    map[string]any `json:"config"`
-	Revision  ID             `json:"revision"`
-	UpdatedAt *int64         `json:"updatedAt"`
-	ApplyMode string         `json:"applyMode"`
+	Warnings  []string                          `json:"-"`
+	Config    map[string]any                    `json:"config"`
+	Defaults  map[string]any                    `json:"defaults,omitempty"`
+	Overrides map[string]RuntimeSettingOverride `json:"overrides,omitempty"`
+	Specs     []RuntimeSettingSpec              `json:"specs,omitempty"`
+	Revision  ID                                `json:"revision"`
+	UpdatedAt *int64                            `json:"updatedAt"`
+	ApplyMode string                            `json:"applyMode"`
 }
 
 type RuntimeSettingUpsertRequest struct {
 	Config           map[string]any `json:"config"`
+	ExpectedRevision *ID            `json:"expectedRevision"`
+	Restart          bool           `json:"restart"`
+}
+
+type RuntimeSettingPatchRequest struct {
+	Values           map[string]any `json:"values,omitempty"`
+	ResetKeys        []string       `json:"resetKeys,omitempty"`
 	ExpectedRevision *ID            `json:"expectedRevision"`
 	Restart          bool           `json:"restart"`
 }

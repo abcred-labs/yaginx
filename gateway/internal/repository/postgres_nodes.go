@@ -34,15 +34,15 @@ func (p *Postgres) RegisterNode(ctx context.Context, input management.NodeRegist
 	var status, reason string
 	var number *int16
 	var restartGeneration, observedRestartGeneration int64
-	err = tx.QueryRow(ctx, `INSERT INTO gateway_node(node_id,fingerprint,machine_fingerprint,display_name,software_version,git_sha,status,node_number,last_heartbeat_at,approved_at,state_changed_at)
+	err = tx.QueryRow(ctx, `INSERT INTO gateway_node(node_id,fingerprint,machine_fingerprint,display_name,software_version,git_sha,status,node_number,last_heartbeat_at,approved_at,state_changed_at,restart_completed_at)
 		VALUES($1::uuid,$2::text,$2::char(64),$3,$4,$5,'active',
 			(SELECT n::smallint FROM generate_series(0,1023) AS n WHERE NOT EXISTS (SELECT 1 FROM gateway_node WHERE node_number=n) ORDER BY n LIMIT 1),
-			clock_timestamp(),clock_timestamp(),clock_timestamp())
+			clock_timestamp(),clock_timestamp(),clock_timestamp(),clock_timestamp())
 		ON CONFLICT(node_id) DO UPDATE SET display_name=excluded.display_name,software_version=excluded.software_version,
 		git_sha=excluded.git_sha,last_heartbeat_at=clock_timestamp(),
 		status=CASE WHEN gateway_node.status='draining' AND gateway_node.state_reason LIKE 'restart:%' THEN 'active' ELSE gateway_node.status END,
 		state_reason=CASE WHEN gateway_node.status='draining' AND gateway_node.state_reason LIKE 'restart:%' THEN 'restart:starting' ELSE gateway_node.state_reason END,
-		restart_completed_at=CASE WHEN gateway_node.status='draining' AND gateway_node.state_reason LIKE 'restart:%' THEN clock_timestamp() ELSE gateway_node.restart_completed_at END,
+		restart_completed_at=clock_timestamp(),
 		observed_restart_generation=CASE WHEN gateway_node.status='draining' AND gateway_node.state_reason LIKE 'restart:%' THEN gateway_node.restart_generation ELSE gateway_node.observed_restart_generation END
 		WHERE gateway_node.machine_fingerprint=excluded.machine_fingerprint
 		RETURNING status,node_number,state_reason,restart_generation,observed_restart_generation`,

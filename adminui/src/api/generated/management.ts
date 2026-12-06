@@ -790,6 +790,22 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
+        patch: operations["runtimeSettingPatch"];
+        trace?: never;
+    };
+    "/api/system_setting/runtime/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["runtimeSettingRestart"];
+        delete?: never;
+        options?: never;
+        head?: never;
         patch?: never;
         trace?: never;
     };
@@ -2235,10 +2251,30 @@ export interface components {
             /** @default null */
             email: string | null;
         };
+        RuntimeSettingOverride: {
+            value: unknown;
+            updatedAt?: components["schemas"]["EpochSeconds"] | null;
+        };
+        RuntimeSettingSpec: {
+            key: string;
+            path: string[];
+            group: string;
+            valueType: string;
+            /** @enum {string} */
+            applyMode: "reload" | "restart";
+            default?: unknown;
+        };
         RuntimeSetting: {
             config: {
                 [key: string]: unknown;
             };
+            defaults?: {
+                [key: string]: unknown;
+            };
+            overrides?: {
+                [key: string]: components["schemas"]["RuntimeSettingOverride"];
+            };
+            specs?: components["schemas"]["RuntimeSettingSpec"][];
             revision: components["schemas"]["Int64String"];
             updatedAt: components["schemas"]["EpochSeconds"] | null;
             /** @enum {string} */
@@ -2253,6 +2289,15 @@ export interface components {
             };
             expectedRevision?: components["schemas"]["Int64String"] | null;
             /** @default true */
+            restart: boolean;
+        };
+        RuntimeSettingPatchRequest: {
+            values?: {
+                [key: string]: unknown;
+            };
+            resetKeys?: string[];
+            expectedRevision?: components["schemas"]["Int64String"] | null;
+            /** @default false */
             restart: boolean;
         };
         RuntimeSettingStatus: {
@@ -3960,6 +4005,59 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    runtimeSettingPatch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuntimeSettingPatchRequest"];
+            };
+        };
+        responses: {
+            /** @description Shared runtime configuration keys updated. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuntimeSettingEnvelope"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    runtimeSettingRestart: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Rolling restart queued for active nodes. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuntimeSettingStatusEnvelope"];
+                };
+            };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             500: components["responses"]["InternalError"];

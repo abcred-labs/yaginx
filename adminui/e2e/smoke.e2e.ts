@@ -109,17 +109,22 @@ test.describe('已登录', () => {
     await expect.poll(() => api.lastWrite('/api/website/upsert')?.name).toBe('shop2');
   });
 
-  test('运行配置：确认后按原结构提交，并回填管理网段', async ({ page, api }) => {
+  test('运行配置：按 Tab 局部 PATCH 提交变更，并支持独立滚动重启', async ({ page, api }) => {
     await page.goto('/#/systems/runtime');
     await page.getByLabel('活动超时').fill('10m');
-    await page.getByRole('button', { name: '保存并滚动重启' }).click();
-    await page.getByRole('alertdialog').getByRole('button', { name: '保存并滚动重启' }).click();
+    await page.getByRole('button', { name: '保存本组配置' }).click();
 
     await expect.poll(() => api.lastWrite('/api/system_setting/runtime')).toBeTruthy();
     const body = api.lastWrite('/api/system_setting/runtime');
-    expect(body).toMatchObject({ expectedRevision: '12', restart: true });
-    expect(body.config.proxy.activityTimeout).toBe('10m');
-    expect(body.config.management.allowedCIDRs).toEqual(['127.0.0.1/32']);
+    expect(body).toEqual({
+      values: { 'runtime.proxy.activity_timeout': '10m' },
+      expectedRevision: '12',
+      restart: false,
+    });
+
+    await page.getByRole('button', { name: '滚动重启节点' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: '立即滚动重启' }).click();
+    await expect.poll(() => api.writes.some(item => item.path === '/api/system_setting/runtime/restart')).toBeTruthy();
   });
 
   test('API 凭据：创建后只显示一次令牌', async ({ page, api }) => {

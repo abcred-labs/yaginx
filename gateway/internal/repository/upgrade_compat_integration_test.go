@@ -88,23 +88,32 @@ func TestRetiredUpgradeSettingsReadApplyAndSave(t *testing.T) {
 	if len(saved.Warnings) != 0 {
 		t.Fatalf("saved settings still contain legacy fields: %v", saved.Warnings)
 	}
-	var hasLegacy bool
-	if err := pool.QueryRow(ctx, `SELECT value->'upgrade' ?| ARRAY['enabled','minPublishedAge','checkInterval'] FROM gateway_system_setting WHERE setting_key='runtime'`).Scan(&hasLegacy); err != nil || hasLegacy {
-		t.Fatalf("legacy fields persisted: %t err=%v", hasLegacy, err)
+	var legacyCount int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM gateway_system_setting WHERE setting_key='runtime'`).Scan(&legacyCount); err != nil || legacyCount != 0 {
+		t.Fatalf("legacy runtime row was not migrated away: count=%d err=%v", legacyCount, err)
+	}
+	var downloadTimeout string
+	if err := pool.QueryRow(ctx, `SELECT value #>> '{}' FROM gateway_system_setting WHERE setting_key='runtime.upgrade.download_timeout'`).Scan(&downloadTimeout); err != nil || downloadTimeout != "7m" {
+		t.Fatalf("migrated independent key mismatch: value=%q err=%v", downloadTimeout, err)
 	}
 }
 
 func assertManualRuntimeSetting(t *testing.T, setting *management.RuntimeSetting) {
 	t.Helper()
 	upgrade := setting.Config["upgrade"].(map[string]any)
-	if len(upgrade) != 1 || upgrade["downloadTimeout"] != "7m" {
+	if upgrade["downloadTimeout"] != "7m" {
 		t.Fatalf("unexpected manual upgrade settings: %#v", upgrade)
+	}
+	for _, retired := range []string{"enabled", "minPublishedAge", "checkInterval"} {
+		if _, exists := upgrade[retired]; exists {
+			t.Fatalf("upgrade config still contains retired key %q: %#v", retired, upgrade)
+		}
 	}
 	exported, err := json.Marshal(setting)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, retired := range []string{"minPublishedAge", "checkInterval", `"enabled"`, `"Warnings"`} {
+	for _, retired := range []string{"minPublishedAge", "checkInterval", `"Warnings"`} {
 		if bytes.Contains(exported, []byte(retired)) {
 			t.Fatalf("export contains %s: %s", retired, exported)
 		}
