@@ -3,7 +3,7 @@ import {
   SheetTitle, Timeline,
 } from '@modra/react';
 import type { ColumnDef } from '@tanstack/react-table';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ACMEOrder, ACMEOrderLog, getACMELogs, getACMEOrderLogs, getACMEOrders, cancelACMEOrder, retryACMEOrder } from '@/api/acme';
 import { notifySuccess } from '@/ui/notify';
@@ -15,6 +15,8 @@ const labels: Record<string, string> = { pending: '等待处理', locked: '申�
 const operationLabels: Record<string, string> = { create: '创建订单', lock: '获取锁', lock_conflict: '锁冲突', authorizing: '开始验证', finalizing: '开始签发', retry: '安排重试', cancel: '取消订单', failed: '处理失败', invalid_domain: '域名无效', complete: '完成签发' };
 const formatTime = (value?: string | number) => value ? new Date(typeof value === 'number' ? value * 1000 : value).toLocaleString() : '—';
 const ORDER_LOG_PAGE_SIZE = 10;
+const ACTIVE_ORDER_STATUSES = new Set(['pending', 'locked', 'authorizing', 'finalizing', 'retry_wait']);
+const POLL_INTERVAL_MS = 3000;
 
 const statusVariant = (status: string) => status === 'failed' ? 'destructive' : status === 'valid' ? 'success' : 'warning';
 
@@ -50,13 +52,51 @@ const ACMEOrders: React.FC = () => {
   const [orderLogsLoading, setOrderLogsLoading] = useState(false);
   const [orderLogsError, setOrderLogsError] = useState<string | null>(null);
 
-  const load = async () => {
-    setLoading(true);
+  const ordersAbortRef = useRef<AbortController | null>(null);
+  const logsAbortRef = useRef<AbortController | null>(null);
+  const ordersInFlightRef = useRef(false);
+  const logsInFlightRef = useRef(false);
+
+  const isAbortError = (error: unknown) => error instanceof DOMException && error.name === 'AbortError';
+
+  const load = async (options?: { silent?: boolean }) => {
+    if (options?.silent && ordersInFlightRef.current) return;
+    ordersAbortRef.current?.abort();
+    const controller = new AbortController();
+    ordersAbortRef.current = controller;
+    ordersInFlightRef.current = true;
+    if (!options?.silent) setLoading(true);
     try {
-      const r = await getACMEOrders({ pageSize: 200, domain: domain.trim() || undefined });
-      if (r.code === 200) setRows(r.data.records);
+      const r = await getACMEOrders(
+        { pageSize: 200, domain: domain.trim() || undefined },
+        { ignoreGlobalError: Boolean(options?.silent), signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
+      if (r.code === 200) {
+        const records = r.data.records ?? [];
+        setRows(records);
+        setSelected((prev) => {
+          if (!prev) return null;
+          const next = records.find((item) => item.id === prev.id);
+          if (!next) return prev;
+          if (
+            next.status === prev.status &&
+            next.attempt === prev.attempt &&
+            next.updatedAt === prev.updatedAt &&
+            next.errorMessage === prev.errorMessage
+          ) {
+            return prev;
+          }
+          return next;
+        });
+      }
+    } catch (error) {
+      if (isAbortError(error) || options?.silent) return;
     } finally {
-      setLoading(false);
+      if (ordersAbortRef.current === controller) {
+        ordersInFlightRef.current = false;
+        if (!options?.silent) setLoading(false);
+      }
     }
   };
   const loadSystemLogs = async () => {
@@ -68,36 +108,83 @@ const ACMEOrders: React.FC = () => {
       setSystemLogsLoading(false);
     }
   };
-  const loadOrderLogs = async (order: ACMEOrder, page = 1) => {
-    setOrderLogsLoading(true);
-    setOrderLogsError(null);
+  const loadOrderLogs = async (order: ACMEOrder, page = 1, options?: { silent?: boolean }) => {
+    if (options?.silent && logsInFlightRef.current) return;
+    logsAbortRef.current?.abort();
+    const controller = new AbortController();
+    logsAbortRef.current = controller;
+    logsInFlightRef.current = true;
+    if (!options?.silent) {
+      setOrderLogsLoading(true);
+      setOrderLogsError(null);
+    }
     try {
-      const r = await getACMEOrderLogs(order.id, { pageIndex: page, pageSize: ORDER_LOG_PAGE_SIZE });
+      const r = await getACMEOrderLogs(
+        order.id,
+        { pageIndex: page, pageSize: ORDER_LOG_PAGE_SIZE },
+        { ignoreGlobalError: Boolean(options?.silent), signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
       if (r.code !== 200) throw new Error('日志加载失败');
+      setOrderLogsError(null);
       setOrderLogs(r.data.records || []);
       setOrderLogsTotal(r.data.paging?.total || 0);
       setOrderLogsPage(page);
     } catch (error) {
+      if (isAbortError(error) || options?.silent) return;
       setOrderLogsError(error instanceof Error ? error.message : '日志加载失败');
     } finally {
-      setOrderLogsLoading(false);
+      if (logsAbortRef.current === controller) {
+        logsInFlightRef.current = false;
+        if (!options?.silent) setOrderLogsLoading(false);
+      }
     }
   };
   useEffect(() => { setDomain(queryDomain); }, [queryDomain]);
   useEffect(() => { void load(); }, [domain]);
   useEffect(() => { void loadSystemLogs(); }, []);
+  useEffect(() => () => {
+    ordersAbortRef.current?.abort();
+    logsAbortRef.current?.abort();
+  }, []);
+  useEffect(() => {
+    if (!drawerOpen) logsAbortRef.current?.abort();
+  }, [drawerOpen]);
+
+  const hasActiveOrders = useMemo(
+    () => rows.some((row) => ACTIVE_ORDER_STATUSES.has(row.status)),
+    [rows],
+  );
+  const selectedId = selected?.id ?? null;
+
+  useEffect(() => {
+    if (!hasActiveOrders && !drawerOpen) return;
+    const timer = window.setInterval(() => {
+      void load({ silent: true });
+      if (drawerOpen && selected) {
+        void loadOrderLogs(selected, orderLogsPage, { silent: true });
+      }
+    }, POLL_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasActiveOrders, drawerOpen, selectedId, orderLogsPage, domain]);
 
   const openLogs = (order: ACMEOrder) => {
     setSelected(order);
+    setOrderLogs([]);
+    setOrderLogsTotal(0);
+    setOrderLogsPage(1);
+    setOrderLogsError(null);
     setDrawerOpen(true);
-    void loadOrderLogs(order);
+    void loadOrderLogs(order, 1);
   };
   const action = async (fn: () => Promise<any>, msg: string) => {
-    await fn();
+    const r = await fn();
+    if (r?.code !== 200) return;
     notifySuccess(msg);
     await load();
     await loadSystemLogs();
-    if (selected) await loadOrderLogs(selected, orderLogsPage);
+    if (drawerOpen && selected) await loadOrderLogs(selected, orderLogsPage);
   };
 
   const orderColumns = useMemo<ColumnDef<ACMEOrder, unknown>[]>(() => [

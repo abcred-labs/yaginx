@@ -2,21 +2,27 @@ package acmeadmin
 
 import (
 	"context"
-	"github.com/go-chi/chi/v5"
+	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
+
+	"github.com/go-chi/chi/v5"
 	"yaginx-gateway/internal/management"
+	"yaginx-gateway/internal/management/webdomain"
 )
 
 type Store interface {
 	SearchACMEOrders(context.Context, int, int, string, string) (management.ACMEOrderPage, error)
 	SearchACMEOrderLogs(context.Context, management.ID, management.PageRequest) (management.ACMEOrderLogPage, error)
 	CancelACMEOrder(context.Context, management.ID) error
-	RetryACMEOrderForOperator(context.Context, management.ID) error
+	RetryACMEOrderForOperator(context.Context, management.ID) (string, error)
 }
 type Handler struct {
 	Store   Store
 	BodyMax int64
+	ACME    webdomain.ACME
+	Logger  *slog.Logger
 	Logs    interface {
 		SearchSystemErrors(context.Context, management.SystemErrorSearchQuery) (management.SystemErrorPage, error)
 	}
@@ -79,8 +85,21 @@ func (h Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 }
 func (h Handler) Retry(w http.ResponseWriter, r *http.Request) {
 	in, err := management.DecodeTypedJSONBody[orderID](r.Body, h.BodyMax)
-	if err == nil {
-		err = h.Store.RetryACMEOrderForOperator(r.Context(), in.ID)
+	if err != nil {
+		management.Fail(w, http.StatusBadRequest, management.RequestError(err))
+		return
+	}
+	domain, err := h.Store.RetryACMEOrderForOperator(r.Context(), in.ID)
+	if err == nil && h.ACME != nil && domain != "" {
+		// Run issuance asynchronously with a detached context so client disconnects
+		// or HTTP timeouts do not cancel an in-flight ACME challenge.
+		go func(domainName string, id management.ID) {
+			ctx, cancel := context.WithTimeout(context.Background(), 11*time.Minute)
+			defer cancel()
+			if res, triggerErr := h.ACME.RequestNow(ctx, domainName); (triggerErr != nil || res.Status == "disabled") && h.Logger != nil {
+				h.Logger.Error("trigger ACME order retry", "domain", domainName, "orderId", id, "status", res.Status, "error", triggerErr)
+			}
+		}(domain, in.ID)
 	}
 	management.RespondStore(w, true, err)
 }

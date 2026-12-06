@@ -42,7 +42,7 @@ type acmeCertificateMaterial struct {
 // GetACMEDomainByName resolves the web_domain row the console's "立即申请"
 // action targets. ok is false when no such domain is registered.
 func (p *Postgres) GetACMEDomainByName(ctx context.Context, name string) (domain ACMEDomain, isFreeCert bool, ok bool, err error) {
-	err = p.pool.QueryRow(ctx, "SELECT id,name,is_use_free_cert FROM web_domain WHERE name=$1", name).Scan(&domain.ID, &domain.Name, &isFreeCert)
+	err = p.pool.QueryRow(ctx, "SELECT id,name,is_use_free_cert FROM web_domain WHERE lower(trim(trailing '.' from btrim(name)))=lower(trim(trailing '.' from btrim($1)))", name).Scan(&domain.ID, &domain.Name, &isFreeCert)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ACMEDomain{}, false, false, nil
 	}
@@ -53,13 +53,21 @@ func (p *Postgres) GetACMEDomainByName(ctx context.Context, name string) (domain
 }
 
 // ListDomainsDueForRenewal selects domains that already carry an active
-// certificate. The background scan is renewal-only: a domain that has never
-// been issued a certificate is only ever processed through an explicit
+// certificate or have a due retry_wait order from a prior request. A domain
+// that has never been requested is only ever processed through an explicit
 // RequestNow call, never by the ticker.
 func (p *Postgres) ListDomainsDueForRenewal(ctx context.Context) ([]ACMEDomain, error) {
 	rows, err := p.pool.Query(ctx, `SELECT id,name FROM web_domain
 WHERE is_use_free_cert=true
-AND EXISTS (SELECT 1 FROM gateway_certificate WHERE is_active=true AND status='active' AND web_domain.name=ANY(dns_names))
+AND (
+	EXISTS (SELECT 1 FROM gateway_certificate WHERE is_active=true AND status='active' AND web_domain.name=ANY(dns_names))
+	OR EXISTS (
+		SELECT 1 FROM gateway_certificate_order
+		WHERE domain_name=lower(trim(trailing '.' from btrim(web_domain.name)))
+			AND status='retry_wait'
+			AND (next_attempt_at IS NULL OR next_attempt_at <= clock_timestamp())
+	)
+)
 ORDER BY id`)
 	if err != nil {
 		return nil, err

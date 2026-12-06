@@ -113,7 +113,7 @@ func New(options Options) http.Handler {
 			domains.Routes(r)
 			systemSettings.Routes(r)
 			if acmeStore, ok := options.Store.(acmeadmin.Store); ok {
-				acmeHandler := acmeadmin.Handler{Store: acmeStore, BodyMax: options.BodyMax}
+				acmeHandler := acmeadmin.Handler{Store: acmeStore, BodyMax: options.BodyMax, ACME: options.ACME, Logger: options.Logger}
 				if logStore, logOK := options.Store.(interface {
 					SearchSystemErrors(context.Context, management.SystemErrorSearchQuery) (management.SystemErrorPage, error)
 				}); logOK {

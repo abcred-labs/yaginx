@@ -73,6 +73,7 @@ func (p *Postgres) SearchACMEOrders(ctx context.Context, page, size int, domain,
 	offset := (page - 1) * size
 	var out management.ACMEOrderPage
 	out.PageIndex, out.PageSize = page, size
+	out.Records = make([]management.ACMEOrder, 0)
 	// Domain filter is a case-insensitive substring match; LIKE wildcards in the
 	// user input are escaped so they match literally.
 	domain = strings.ToLower(strings.TrimSpace(domain))
@@ -110,14 +111,36 @@ func (p *Postgres) CancelACMEOrder(ctx context.Context, id management.ID) error 
 	return nil
 }
 
-func (p *Postgres) RetryACMEOrderForOperator(ctx context.Context, id management.ID) error {
+func (p *Postgres) RetryACMEOrderForOperator(ctx context.Context, id management.ID) (string, error) {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
 	var domain string
-	err := p.pool.QueryRow(ctx, `UPDATE gateway_certificate_order SET status='retry_wait',error_class='temporary',error_message='',next_attempt_at=clock_timestamp(),finished_at=NULL,updated_at=clock_timestamp() WHERE id=$1 AND status IN ('failed','canceled','retry_wait') RETURNING domain_name`, int64(id)).Scan(&domain)
+	err = tx.QueryRow(ctx, `UPDATE gateway_certificate_order
+SET status='retry_wait',error_class='temporary',error_message='',next_attempt_at=clock_timestamp(),finished_at=NULL,updated_at=clock_timestamp()
+WHERE id=$1
+  AND status IN ('failed','canceled','retry_wait')
+  AND NOT EXISTS (
+    SELECT 1 FROM gateway_certificate_order other
+    WHERE other.domain_name = gateway_certificate_order.domain_name
+      AND other.id <> gateway_certificate_order.id
+      AND other.status IN ('pending','locked','authorizing','finalizing','retry_wait')
+  )
+RETURNING domain_name`, int64(id)).Scan(&domain)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return errors.New("ACME order cannot be retried")
+		return "", errors.New("ACME order cannot be retried")
 	}
-	if err == nil {
-		p.recordACMEOrderEvent(ctx, int64(id), "retry", "retry_wait", "operator", "", "retry scheduled by operator")
+	if err != nil {
+		return "", err
 	}
-	return err
+	if _, err := tx.Exec(ctx, `UPDATE web_domain SET is_use_free_cert=true,free_cert_message=NULL WHERE lower(trim(trailing '.' from btrim(name)))=$1`, domain); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", err
+	}
+	p.recordACMEOrderEvent(ctx, int64(id), "retry", "retry_wait", "operator", "", "retry scheduled by operator")
+	return domain, nil
 }
