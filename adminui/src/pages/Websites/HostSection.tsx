@@ -1,6 +1,8 @@
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Descriptions, Dialog, DialogContent, DialogHeader, DialogTitle, FormList, Tooltip, TooltipContent, TooltipTrigger, toast } from '@modra/react';
 import React, { useEffect, useRef, useState } from 'react';
 import { useWatch } from 'react-hook-form';
+import { Link } from 'react-router-dom';
+import { acmeOrdersPath } from '@/utils/analyticsLinks';
 import { webDomainCertificateStatus, webDomainRequestCertificate, type AcmeStatusResult, type WebsiteHost } from '@/api/website';
 import { notifyError, notifySuccess } from '@/ui/notify';
 import { RadioField, SwitchField, TextField } from '@/ui/siteFields';
@@ -99,7 +101,7 @@ const HostRow: React.FC<HostRowProps> = ({ form, index, statusByHost, loadingByH
                 <Button type="button" size="sm" variant="outline" disabled={!cert?.exists} onClick={() => cert?.exists && onShowCertificate(cert)}>证书详情</Button>
                 {acmeStatusTag(status)}
                 <Button type="button" size="sm" variant="outline" disabled={!hostname || binding?.certificateMode !== 'request'} loading={requestingHost === hostname} onClick={() => hostname && onRequestCertificate(hostname)}>立即申请证书</Button>
-                {order?.exists ? <a className="text-sm text-primary hover:underline" href={`/systems/acme?domain=${encodeURIComponent(hostname ?? '')}`} target="_blank" rel="noreferrer">查看 ACME 订单</a> : null}
+                {order?.exists ? <Link className="text-sm text-primary hover:underline" to={acmeOrdersPath(hostname ?? '')} target="_blank" rel="noreferrer">查看 ACME 订单</Link> : null}
                 {errorByHost[key] ? <Button type="button" size="sm" variant="link" onClick={() => hostname && onRefresh(hostname)}>重试</Button> : null}
               </div>
               {status ? (

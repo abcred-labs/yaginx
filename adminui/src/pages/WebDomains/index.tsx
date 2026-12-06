@@ -1,6 +1,6 @@
-// pages/Home/index.tsx
+import NoFound from '@/layouts/NoFond';
 import React from 'react';
-import { Navigate, Outlet, Route, Routes, useParams } from 'react-router-dom';
+import { Navigate, Route, Routes, useParams } from 'react-router-dom';
 // import TenantList from './TenantList';
 // import TenantEdit from './TenantEdit';
 // import TenantCreate from './TenantCreate';
@@ -8,19 +8,13 @@ import { Navigate, Outlet, Route, Routes, useParams } from 'react-router-dom';
 
 const WebDomainIndex: React.FC = () => {
   return (
-    <>
       <Routes>
         <Route index element={<Navigate to="/resource/hosts" replace />} />
         <Route path="catalog" element={<Navigate to="/resource/hosts" replace />} />
         <Route path="view/:host" element={<LegacyDomainViewRedirect />} />
         <Route path="list" element={<Navigate to="/resource/hosts" replace />} />
-        {/* <Route path="list" element={<WebsiteList />} /> */}
-        {/* <Route path="create" element={<TenantCreate />} />
-
-        <Route path="detail/:id" element={<TenantView />} /> */}
+        <Route path="*" element={<NoFound />} />
       </Routes>
-      <Outlet />
-    </>
   )
 }
 

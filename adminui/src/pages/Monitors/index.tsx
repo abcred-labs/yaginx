@@ -1,10 +1,10 @@
+import NoFound from "@/layouts/NoFond";
 import React, { Suspense } from "react";
-import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import RequestHistoryList from "./RequestHistory/List";
 
 const MonitorIndex: React.FC = () => {
   return (
-    <>
       <Routes>
         <Route index element={<Navigate to="/monitor/traffic/request-trend" replace />} />
         <Route path="websites" element={<Navigate to="/monitor/traffic/request-trend" replace />} />
@@ -12,9 +12,8 @@ const MonitorIndex: React.FC = () => {
         <Route path="requestHistory/list" element={<Suspense><RequestHistoryList /></Suspense>} />
         <Route path="ipBlacklist/list" element={<Navigate to="/access-control/ip-blacklist" replace />} />
         <Route path="database-performance" element={<Navigate to="/systems/database" replace />} />
+        <Route path="*" element={<NoFound />} />
       </Routes>
-      <Outlet />
-    </>
   );
 };
 

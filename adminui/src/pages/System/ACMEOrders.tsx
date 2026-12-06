@@ -4,6 +4,7 @@ import {
 } from '@modra/react';
 import type { ColumnDef } from '@tanstack/react-table';
 import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { ACMEOrder, ACMEOrderLog, getACMELogs, getACMEOrderLogs, getACMEOrders, cancelACMEOrder, retryACMEOrder } from '@/api/acme';
 import { notifySuccess } from '@/ui/notify';
 import { SectionCard, WorkbenchPage, WorkbenchTabs } from '@/ui/workbench';
@@ -24,9 +25,21 @@ const StatusBadge: React.FC<{ status: string }> = ({ status }) => (
 const logColor = (result?: string) => result === 'failure' ? 'error' : result === 'success' ? 'success' : 'primary';
 
 const ACMEOrders: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const queryDomain = searchParams.get('domain') ?? '';
   const [rows, setRows] = useState<ACMEOrder[]>([]);
   const [loading, setLoading] = useState(false);
-  const [domain, setDomain] = useState(() => new URLSearchParams(window.location.search || window.location.hash.split('?')[1] || '').get('domain') ?? '');
+  const [domain, setDomain] = useState(queryDomain);
+
+  const handleDomainChange = (value: string) => {
+    setDomain(value);
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      if (value) next.set('domain', value);
+      else next.delete('domain');
+      return next;
+    }, { replace: true });
+  };
   const [systemLogs, setSystemLogs] = useState<SystemLog[]>([]);
   const [systemLogsLoading, setSystemLogsLoading] = useState(false);
   const [selected, setSelected] = useState<ACMEOrder | null>(null);
@@ -70,6 +83,7 @@ const ACMEOrders: React.FC = () => {
       setOrderLogsLoading(false);
     }
   };
+  useEffect(() => { setDomain(queryDomain); }, [queryDomain]);
   useEffect(() => { void load(); }, [domain]);
   useEffect(() => { void loadSystemLogs(); }, []);
 
@@ -124,7 +138,12 @@ const ACMEOrders: React.FC = () => {
   ], []);
 
   return (
-    <WorkbenchPage eyebrow="SYSTEM / ACME" title="ACME 订单" description="查看证书申请状态、错误和处理记录。">
+    <WorkbenchPage
+      eyebrow="SYSTEM / ACME"
+      title="ACME 订单"
+      description="查看证书申请状态、错误和处理记录。"
+      extra={<Button variant="outline" asChild><Link to="/systems/runtime?group=acme">ACME 全局配置</Link></Button>}
+    >
       <WorkbenchTabs
         items={[
           {
@@ -137,7 +156,7 @@ const ACMEOrders: React.FC = () => {
                     className="w-64"
                     placeholder="按域名筛选"
                     value={domain}
-                    onChange={(e) => setDomain(e.target.value)}
+                    onChange={(e) => handleDomainChange(e.target.value)}
                     onKeyDown={(e) => { if (e.key === 'Enter') void load(); }}
                   />
                   <Button variant="outline" onClick={() => void load()}>刷新</Button>
