@@ -149,6 +149,10 @@ func TestCertificateLifecycleHostBindingsAndRecovery(t *testing.T) {
 
 	// Simulate a crashed node leaving a stale 'authorizing' order, then verify StartACMEOrder recovers it.
 	nodeID := "00000000-0000-0000-0000-000000000001"
+	nodeFP := "0000000000000000000000000000000000000000000000000000000000000001"
+	if _, err := pool.Exec(ctx, `INSERT INTO gateway_node(node_id,fingerprint,machine_fingerprint,status,node_number,last_heartbeat_at) VALUES($1::uuid,$2,$3,'active',1,clock_timestamp())`, nodeID, nodeFP, nodeFP); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := pool.Exec(ctx, `INSERT INTO gateway_certificate_order(domains,domain_name,status,node_id,attempt,order_url,error_class,error_message,created_at,updated_at) VALUES(ARRAY['v2.example.invalid'],'v2.example.invalid','authorizing',$1::uuid,1,'','','',clock_timestamp(),clock_timestamp())`, nodeID); err != nil {
 		t.Fatal(err)
 	}
