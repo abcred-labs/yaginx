@@ -142,7 +142,7 @@ const List: React.FC = () => {
         <button
           type="button"
           className="cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          aria-label={`管理 ${row.original.name} 的证书（当前：${row.original.hasCertificate ? '已配置' : '无'}）`}
+          aria-label={`管理 ${row.original.name} 的证书（${row.original.hasCertificate ? '有效' : '无'}）`}
           title="点击管理证书"
           onClick={() => openCertManager(row.original)}
         >
