@@ -131,7 +131,7 @@ func TestWorkerPersistsSingleCrossNodeACMEOrder(t *testing.T) {
 	target := repository.ACMEDomain{ID: domainID, Name: "worker.example.invalid"}
 	var wait sync.WaitGroup
 	wait.Add(1)
-	go func() { defer wait.Done(); workers[0].processDomain(ctx, target, repository.ACMETriggerManual) }()
+	go func() { defer wait.Done(); workers[0].processDomain(ctx, target, repository.ACMETriggerManual, false) }()
 	select {
 	case <-started:
 	case <-time.After(10 * time.Second):
@@ -139,7 +139,7 @@ func TestWorkerPersistsSingleCrossNodeACMEOrder(t *testing.T) {
 	}
 	for _, worker := range workers[1:] {
 		wait.Add(1)
-		go func(worker *Worker) { defer wait.Done(); worker.processDomain(ctx, target, repository.ACMETriggerManual) }(worker)
+		go func(worker *Worker) { defer wait.Done(); worker.processDomain(ctx, target, repository.ACMETriggerManual, false) }(worker)
 	}
 	time.Sleep(200 * time.Millisecond)
 	close(release)
@@ -161,6 +161,17 @@ func TestWorkerPersistsSingleCrossNodeACMEOrder(t *testing.T) {
 	}
 	if retryRows != 0 {
 		t.Fatalf("retry orders remain after a successful issuance: %d", retryRows)
+	}
+	// Right after issuance, non-forced RequestNow must return StatusAlreadyValid,
+	// while forced RequestNow bypasses RenewBefore and re-issues.
+	if res := workers[0].RequestNow(ctx, target, false); res.Status != StatusAlreadyValid {
+		t.Fatalf("RequestNow(force=false) = %+v, want %q", res, StatusAlreadyValid)
+	}
+	if res := workers[0].RequestNow(ctx, target, true); res.Status != StatusIssued {
+		t.Fatalf("RequestNow(force=true) = %+v, want %q", res, StatusIssued)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("external issuance calls after forced renew = %d, want 2", calls.Load())
 	}
 	entries, err := store.LoadCertificates(ctx)
 	if err != nil {

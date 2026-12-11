@@ -137,7 +137,7 @@ func (w *Worker) ScanOnce(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		w.processDomain(ctx, domain, repository.ACMETriggerAuto)
+		w.processDomain(ctx, domain, repository.ACMETriggerAuto, false)
 	}
 }
 
@@ -166,18 +166,18 @@ const (
 // issuance path the renewal ticker uses — the uniqueness index and advisory
 // lock already make concurrent/duplicate requests for the same domain safe,
 // so no extra de-duplication is needed here.
-func (w *Worker) RequestNow(ctx context.Context, domain repository.ACMEDomain) ProcessResult {
+func (w *Worker) RequestNow(ctx context.Context, domain repository.ACMEDomain, force bool) ProcessResult {
 	normalized := normalizeDomain(domain.Name)
 	if normalized != "" {
 		if err := w.store.ForceRetryNow(ctx, normalized); err != nil {
 			w.logger.Error("reset ACME retry backoff", "domain", normalized, "error", err)
 		}
 	}
-	w.logger.Info("ACME immediate issuance requested", "domain", domain.Name, "trigger", "manual")
-	return w.processDomain(ctx, domain, repository.ACMETriggerManual)
+	w.logger.Info("ACME immediate issuance requested", "domain", domain.Name, "trigger", "manual", "force", force)
+	return w.processDomain(ctx, domain, repository.ACMETriggerManual, force)
 }
 
-func (w *Worker) processDomain(ctx context.Context, domain repository.ACMEDomain, trigger string) ProcessResult {
+func (w *Worker) processDomain(ctx context.Context, domain repository.ACMEDomain, trigger string, force bool) ProcessResult {
 	normalized := normalizeDomain(domain.Name)
 	if normalized == "" {
 		// No CA or key-value call is made for a domain that HTTP-01 cannot
@@ -189,15 +189,17 @@ func (w *Worker) processDomain(ctx context.Context, domain repository.ACMEDomain
 		w.observeAttempt("failure", "invalid")
 		return ProcessResult{Status: StatusInvalidDomain, Message: message}
 	}
-	due, err := w.store.CertificateDue(ctx, normalized, time.Now().UTC().Add(w.config.RenewBefore))
-	if err != nil {
-		w.logger.Error("check ACME certificate due", "domain", normalized, "error", err)
-		w.recordSystemError("certificate_due", "ACME_CERTIFICATE_DUE_CHECK_FAILED", err)
-		w.observeAttempt("failure", "other")
-		return ProcessResult{Status: StatusInternalError, Message: err.Error()}
-	}
-	if !due {
-		return ProcessResult{Status: StatusAlreadyValid, Message: "证书已有效，无需重新申请"}
+	if !force {
+		due, err := w.store.CertificateDue(ctx, normalized, time.Now().UTC().Add(w.config.RenewBefore))
+		if err != nil {
+			w.logger.Error("check ACME certificate due", "domain", normalized, "error", err)
+			w.recordSystemError("certificate_due", "ACME_CERTIFICATE_DUE_CHECK_FAILED", err)
+			w.observeAttempt("failure", "other")
+			return ProcessResult{Status: StatusInternalError, Message: err.Error()}
+		}
+		if !due {
+			return ProcessResult{Status: StatusAlreadyValid, Message: "证书已有效，无需重新申请"}
+		}
 	}
 	lock, acquired, err := AcquireDomainLock(ctx, w.pool, normalized)
 	if err != nil {

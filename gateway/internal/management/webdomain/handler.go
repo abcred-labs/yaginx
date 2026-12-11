@@ -76,7 +76,7 @@ type ACMEOrderStatus struct {
 // ACME is the optional ACME-trigger slice. A deployment that does not wire
 // one up answers both operations with 501, matching the systemerrors pattern.
 type ACME interface {
-	RequestNow(ctx context.Context, domainName string) (ACMERequestResult, error)
+	RequestNow(ctx context.Context, domainName string, force bool) (ACMERequestResult, error)
 	Status(ctx context.Context, domainName string) (ACMEStatusResult, error)
 }
 
@@ -160,12 +160,15 @@ func (h Handler) Delete(w http.ResponseWriter, r *http.Request) {
 }
 
 type acmeRequestBody struct {
-	Name string `json:"name"`
+	Name  string `json:"name"`
+	Force bool   `json:"force,omitempty"`
 }
 
 // RequestCertificate is the console's "立即申请证书" action: it runs the exact
 // same issuance path the renewal ticker uses, synchronously, and reports the
-// outcome (already valid / issued / failed and why / busy).
+// outcome (already valid / issued / failed and why / busy). When force is true,
+// the RenewBefore window check is bypassed while lock and preflight guards stay
+// active.
 func (h Handler) RequestCertificate(w http.ResponseWriter, r *http.Request) {
 	if h.ACME == nil {
 		management.Fail(w, http.StatusNotImplemented, "ACME 未启用")
@@ -176,7 +179,7 @@ func (h Handler) RequestCertificate(w http.ResponseWriter, r *http.Request) {
 		management.Fail(w, http.StatusBadRequest, management.RequestError(err))
 		return
 	}
-	out, err := h.ACME.RequestNow(r.Context(), input.Name)
+	out, err := h.ACME.RequestNow(r.Context(), input.Name, input.Force)
 	management.RespondStore(w, out, err)
 }
 

@@ -43,7 +43,7 @@ type stubACME struct {
 	err    error
 }
 
-func (s stubACME) RequestNow(_ context.Context, domainName string) (webdomain.ACMERequestResult, error) {
+func (s stubACME) RequestNow(_ context.Context, domainName string, _ bool) (webdomain.ACMERequestResult, error) {
 	s.called <- domainName
 	return s.result, s.err
 }

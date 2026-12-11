@@ -19,7 +19,7 @@ type acmeTrigger struct {
 	worker func() *acme.Worker
 }
 
-func (t acmeTrigger) RequestNow(ctx context.Context, domainName string) (webdomain.ACMERequestResult, error) {
+func (t acmeTrigger) RequestNow(ctx context.Context, domainName string, force bool) (webdomain.ACMERequestResult, error) {
 	worker := t.worker()
 	if worker == nil {
 		return webdomain.ACMERequestResult{}, fmt.Errorf("ACME worker is not ready")
@@ -34,7 +34,7 @@ func (t acmeTrigger) RequestNow(ctx context.Context, domainName string) (webdoma
 	if !isFreeCert {
 		return webdomain.ACMERequestResult{Status: "disabled", Message: "请先为该域名开启自动续期开关"}, nil
 	}
-	result := worker.RequestNow(ctx, domain)
+	result := worker.RequestNow(ctx, domain, force)
 	return webdomain.ACMERequestResult{Status: result.Status, Message: result.Message}, nil
 }
 

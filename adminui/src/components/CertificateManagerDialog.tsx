@@ -14,6 +14,7 @@ import {
   type AcmeStatusResult,
   type DomainListItem,
 } from '@/api/website';
+import { confirmDanger } from '@/ui/confirmAction';
 import { MonAlert } from '@/ui/monParts';
 import { notifyError, notifySuccess } from '@/ui/notify';
 import { acmeOrdersPath } from '@/utils/analyticsLinks';
@@ -173,8 +174,14 @@ export const CertificateManagerDialog: React.FC<CertificateManagerDialogProps> =
   const wasOpenRef = useRef(false);
   const requestSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
   const activeHostRef = useRef(activeHost);
   activeHostRef.current = activeHost;
+  const isBoundRef = useRef(isBound);
+  isBoundRef.current = isBound;
+  const requestingRef = useRef(false);
+  const forceConfirmOpenRef = useRef(false);
   const inProgressRef = useRef(false);
   inProgressRef.current = Boolean(status?.acmeOrder?.isInProgress);
 
@@ -307,27 +314,46 @@ export const CertificateManagerDialog: React.FC<CertificateManagerDialogProps> =
     }
   };
 
-  const handleRequestCertificate = async () => {
-    if (!activeHost || !isBound || requesting) return;
-    const targetHost = activeHost;
+  const handleRequestCertificate = async (force = false, expectedHost = activeHost) => {
+    const targetHost = expectedHost;
+    if (!targetHost || !openRef.current || activeHostRef.current !== targetHost || !isBoundRef.current || requestingRef.current) return;
+    requestingRef.current = true;
     setRequesting(true);
     try {
-      const response = await webDomainRequestCertificate({ name: targetHost }, { ignoreGlobalError: true });
+      const response = await webDomainRequestCertificate({ name: targetHost, ...(force ? { force: true } : {}) }, { ignoreGlobalError: true });
       if (response.code === 200 && response.data) {
         const result = certificateRequestOutcome(response.data);
-        if (result.type === 'success') notifySuccess('证书申请', result.message);
-        else if (result.type === 'error') notifyError('证书申请', result.message);
-        else toast({ title: '证书申请', description: result.message, duration: 5000 });
+        if (result.type === 'success') notifySuccess(force ? '强制续期' : '证书申请', result.message);
+        else if (result.type === 'error') notifyError(force ? '强制续期' : '证书申请', result.message);
+        else toast({ title: force ? '强制续期' : '证书申请', description: result.message, duration: 5000 });
         onChanged?.();
       } else {
-        notifyError('证书申请失败', response.errMsg || '请求未能完成，请稍后重试。');
+        notifyError(force ? '强制续期失败' : '证书申请失败', response.errMsg || '请求未能完成，请稍后重试。');
       }
     } catch (reason) {
-      notifyError('证书申请失败', extractErrorMessage(reason, '请求未能完成，请稍后重试。'));
+      notifyError(force ? '强制续期失败' : '证书申请失败', extractErrorMessage(reason, '请求未能完成，请稍后重试。'));
     } finally {
       if (activeHostRef.current === targetHost) await loadHostData(targetHost, true);
+      requestingRef.current = false;
       setRequesting(false);
     }
+  };
+
+  const confirmForceRenew = () => {
+    if (!activeHost || !isBound || !autoRenew || loading || mutationInFlight || forceConfirmOpenRef.current) return;
+    const targetHost = activeHost;
+    forceConfirmOpenRef.current = true;
+    void Promise.resolve(
+      confirmDanger({
+        title: `强制续期 ${targetHost} 的证书？`,
+        description: '将跳过续期窗口限制并立即向 ACME CA 申请新证书；频繁强制申请可能触发 Let’s Encrypt 频控（同一域名每周最多 5 次重复证书）。',
+        confirmText: '确认强制续期',
+        cancelText: '取消',
+        onConfirm: () => handleRequestCertificate(true, targetHost),
+      }),
+    ).finally(() => {
+      forceConfirmOpenRef.current = false;
+    });
   };
 
   const handleOrderAction = async (order: ACMEOrder, action: 'cancel' | 'retry') => {
@@ -443,7 +469,7 @@ export const CertificateManagerDialog: React.FC<CertificateManagerDialogProps> =
                     <Switch
                       id={autoRenewSwitchId}
                       checked={autoRenew}
-                      disabled={!isBound || togglingAuto || loading}
+                      disabled={!isBound || loading || mutationInFlight}
                       onCheckedChange={(checked) => void handleToggleAutoRenew(checked)}
                     />
                     <label htmlFor={autoRenewSwitchId} className="flex cursor-pointer flex-col">
@@ -457,12 +483,23 @@ export const CertificateManagerDialog: React.FC<CertificateManagerDialogProps> =
                     <Button
                       type="button"
                       size="sm"
-                      disabled={!isBound || !autoRenew || loading}
+                      disabled={!isBound || !autoRenew || loading || mutationInFlight}
                       loading={requesting}
-                      onClick={() => void handleRequestCertificate()}
+                      onClick={() => void handleRequestCertificate(false)}
                     >
                       {cert?.exists ? '立即续期 / 申请' : '立即申请证书'}
                     </Button>
+                    {cert?.exists && cert.validity === 'valid' ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={!isBound || !autoRenew || loading || mutationInFlight}
+                        onClick={confirmForceRenew}
+                      >
+                        强制续期
+                      </Button>
+                    ) : null}
                   </div>
                 </div>
 

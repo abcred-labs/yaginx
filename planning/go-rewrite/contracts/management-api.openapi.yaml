@@ -1960,6 +1960,7 @@ components:
       required: [name]
       properties:
         name: { type: string }
+        force: { type: boolean }
     AcmeRequestResult:
       type: object
       additionalProperties: false

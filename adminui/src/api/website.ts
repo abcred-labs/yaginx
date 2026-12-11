@@ -261,7 +261,7 @@ export const webDomainUpsert = async (data: DomainUpsertInput, options: DomainRe
   return validateResponse(response, validateDomainID);
 };
 export const webDomainDelete = (data: { id: Int64 } | { name: string }): Promise<IApiRspEnvelop<Record<string, never>>> => FetchJson({ url: '/api/web_domain/delete', method: 'DELETE', data });
-export const webDomainRequestCertificate = (data: { name: string }, options: DomainRequestOptions = {}): Promise<IApiRspEnvelop<AcmeRequestResult>> => FetchJson({ url: '/api/web_domain/acme/request', method: 'POST', data, ...options });
+export const webDomainRequestCertificate = (data: { name: string; force?: boolean }, options: DomainRequestOptions = {}): Promise<IApiRspEnvelop<AcmeRequestResult>> => FetchJson({ url: '/api/web_domain/acme/request', method: 'POST', data, ...options });
 export const webDomainCertificateStatus = (data: { name: string }, options: DomainRequestOptions = {}): Promise<IApiRspEnvelop<AcmeStatusResult>> => FetchJson({ url: '/api/web_domain/acme/status', method: 'GET', params: data, ...options });
 
 const validateRequestHistoryID = <T extends { id: Int64 }>(record: T): T => {

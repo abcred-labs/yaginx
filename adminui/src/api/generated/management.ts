@@ -1396,6 +1396,7 @@ export interface components {
         };
         AcmeRequestBody: {
             name: string;
+            force?: boolean;
         };
         AcmeRequestResult: {
             /** @enum {string} */

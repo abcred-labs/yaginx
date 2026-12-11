@@ -99,7 +99,7 @@ func (h Handler) Retry(w http.ResponseWriter, r *http.Request) {
 		go func(domainName string, id management.ID) {
 			ctx, cancel := context.WithTimeout(context.Background(), 11*time.Minute)
 			defer cancel()
-			if res, triggerErr := h.ACME.RequestNow(ctx, domainName); (triggerErr != nil || res.Status == "disabled") && h.Logger != nil {
+			if res, triggerErr := h.ACME.RequestNow(ctx, domainName, false); (triggerErr != nil || res.Status == "disabled") && h.Logger != nil {
 				h.Logger.Error("trigger ACME order retry", "domain", domainName, "orderId", id, "status", res.Status, "error", triggerErr)
 			}
 		}(domain, in.ID)
