@@ -8,6 +8,7 @@ import React, { useCallback, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { requireInt64String } from '@/api/identifier';
 import { websiteBatchDelete, websiteDelete, websiteSearch, type IWebsiteSearchRequest, type Website } from '@/api/website';
+import { CertificateManagerDialog, type CertificateTargetHost } from '@/components/CertificateManagerDialog';
 import { confirmDanger } from '@/ui/confirmAction';
 import { notifySuccess } from '@/ui/notify';
 import ServerDataTable from '@/ui/ServerDataTable';
@@ -28,14 +29,42 @@ const toSearchRequest = (values: FilterValues): IWebsiteSearchRequest => buildWe
   hasCertificate: values.hasCertificate === 'all' ? undefined : values.hasCertificate === 'true',
 });
 
+const websiteCertificateHosts = (record: Website): CertificateTargetHost[] => {
+  const result: CertificateTargetHost[] = [];
+  const bindings = [...(record.hostBindings ?? [])].sort((a, b) => (a.role === 'primary' ? -1 : b.role === 'primary' ? 1 : 0));
+  for (const binding of bindings) {
+    if (binding.hostname?.trim()) {
+      result.push({
+        hostname: binding.hostname,
+        role: binding.role === 'primary' ? 'primary' : 'alias',
+        autoRenew: binding.certificateMode === 'request',
+      });
+    }
+  }
+  if (record.defaultHost?.trim()) {
+    result.push({ hostname: record.defaultHost, role: 'primary' });
+  }
+  for (const host of record.hosts ?? []) {
+    if (host?.trim()) result.push({ hostname: host, role: 'alias' });
+  }
+  return result;
+};
+
 const List: React.FC = () => {
   const navigate = useNavigate();
   const [reloadKey, setReloadKey] = useState(0);
   const [draftFilters, setDraftFilters] = useState<FilterValues>(EMPTY_FILTERS);
   const [appliedFilters, setAppliedFilters] = useState<Record<string, unknown>>({});
   const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
+  const [certTarget, setCertTarget] = useState<{ title: string; hosts: CertificateTargetHost[] } | null>(null);
   const clearSelection = useCallback(() => setSelectedRowKeys([]), []);
   const reload = () => setReloadKey((value) => value + 1);
+  const openCertManager = (record: Website) => {
+    setCertTarget({
+      title: `证书管理 · ${record.name}`,
+      hosts: websiteCertificateHosts(record),
+    });
+  };
 
   const applyFilters = () => {
     setAppliedFilters({ ...toSearchRequest(draftFilters) });
@@ -109,7 +138,17 @@ const List: React.FC = () => {
       id: 'hasCertificate',
       header: '证书',
       size: 76,
-      cell: ({ row }) => row.original.hasCertificate ? <Badge variant="success">已配置</Badge> : <Badge variant="secondary">无</Badge>,
+      cell: ({ row }) => (
+        <button
+          type="button"
+          className="cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          aria-label={`管理 ${row.original.name} 的证书（当前：${row.original.hasCertificate ? '已配置' : '无'}）`}
+          title="点击管理证书"
+          onClick={() => openCertManager(row.original)}
+        >
+          {row.original.hasCertificate ? <Badge variant="success">已配置</Badge> : <Badge variant="secondary">无</Badge>}
+        </button>
+      ),
     },
     {
       id: 'ipAccessMode',
@@ -126,7 +165,7 @@ const List: React.FC = () => {
     {
       id: 'actions',
       header: '操作',
-      size: 150,
+      size: 185,
       cell: ({ row }) => {
         const record = row.original;
         const go = (operation: 'analytics' | 'edit' | 'childRules') => () => navigate(websiteListOperationPath(operation, requireInt64String(record.id, '网站 ID')));
@@ -134,6 +173,7 @@ const List: React.FC = () => {
           <RowActions
             moreLabel={`更多操作：${record.name}`}
             primary={[
+              { key: 'cert', label: '证书', onSelect: () => openCertManager(record) },
               { key: 'analytics', label: '查看分析', onSelect: go('analytics') },
               { key: 'edit', label: '配置', onSelect: go('edit') },
             ]}
@@ -200,6 +240,13 @@ const List: React.FC = () => {
           }}
         />
       </div>
+      <CertificateManagerDialog
+        open={Boolean(certTarget)}
+        onOpenChange={(open) => { if (!open) setCertTarget(null); }}
+        title={certTarget?.title}
+        hosts={certTarget?.hosts ?? []}
+        onChanged={reload}
+      />
     </WorkbenchPage>
   );
 };

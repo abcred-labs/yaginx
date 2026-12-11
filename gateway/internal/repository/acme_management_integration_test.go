@@ -62,7 +62,7 @@ VALUES($1,$2,'failed',$3)`, []string{"message-error.example.invalid"}, "message-
 		t.Fatal(err)
 	}
 
-	page, err := store.SearchACMEOrders(ctx, 1, 10, "", "")
+	page, err := store.SearchACMEOrders(ctx, 1, 10, "", "", false)
 	if err != nil {
 		t.Fatalf("search ACME orders: %v", err)
 	}
@@ -80,7 +80,7 @@ VALUES($1,$2,'failed',$3)`, []string{"message-error.example.invalid"}, "message-
 		t.Errorf("non-NULL error_message=%q, want %q", got, message)
 	}
 
-	filtered, err := store.SearchACMEOrders(ctx, 1, 10, "null-error.example.invalid", "failed")
+	filtered, err := store.SearchACMEOrders(ctx, 1, 10, "null-error.example.invalid", "failed", true)
 	if err != nil {
 		t.Fatalf("search filtered ACME orders: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestACMEOrderFilterPurgeAndWebsiteDelete(t *testing.T) {
 	insert("c.cmscms.com", "valid", "clock_timestamp() - interval '1 day'")
 	insert("other.feinian.net", "failed", "NULL")
 
-	page, err := store.SearchACMEOrders(ctx, 1, 50, "CMSCMS.com", "")
+	page, err := store.SearchACMEOrders(ctx, 1, 50, "CMSCMS.com", "", false)
 	if err != nil || page.Total != 3 {
 		t.Fatalf("substring filter total=%d err=%v, want 3", page.Total, err)
 	}

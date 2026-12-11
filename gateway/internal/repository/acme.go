@@ -31,12 +31,14 @@ type ACMEAccount struct {
 }
 
 type acmeCertificateMaterial struct {
-	fingerprint string
-	names       []string
-	notBefore   time.Time
-	notAfter    time.Time
-	chainPEM    []byte
-	keyPEM      []byte
+	fingerprint  string
+	names        []string
+	issuer       string
+	serialNumber string
+	notBefore    time.Time
+	notAfter     time.Time
+	chainPEM     []byte
+	keyPEM       []byte
 }
 
 // GetACMEDomainByName resolves the web_domain row the console's "立即申请"
@@ -60,7 +62,7 @@ func (p *Postgres) ListDomainsDueForRenewal(ctx context.Context) ([]ACMEDomain, 
 	rows, err := p.pool.Query(ctx, `SELECT id,name FROM web_domain
 WHERE is_use_free_cert=true
 AND (
-	EXISTS (SELECT 1 FROM gateway_certificate WHERE is_active=true AND status='active' AND web_domain.name=ANY(dns_names))
+	EXISTS (SELECT 1 FROM gateway_certificate WHERE is_active=true AND status='active' AND lower(trim(trailing '.' from btrim(web_domain.name)))=ANY(dns_names))
 	OR EXISTS (
 		SELECT 1 FROM gateway_certificate_order
 		WHERE domain_name=lower(trim(trailing '.' from btrim(web_domain.name)))
@@ -328,11 +330,38 @@ func (p *Postgres) StartACMEOrder(ctx context.Context, domain, nodeID string) (o
 		return 0, false, err
 	}
 	defer tx.Rollback(ctx)
+	// Caller holds the PostgreSQL session advisory lock for this domain, so any
+	// row still in locked/authorizing/finalizing belongs to a crashed node and
+	// would otherwise block ux_gateway_certificate_order_active_domain forever.
+	var staleIDs []int64
+	staleRows, err := tx.Query(ctx, "UPDATE gateway_certificate_order SET status='canceled',error_class='operator_canceled',error_message='stale lock recovered',next_attempt_at=NULL,finished_at=clock_timestamp(),updated_at=clock_timestamp() WHERE domain_name=$1 AND status IN ('locked','authorizing','finalizing') RETURNING id", domain)
+	if err != nil {
+		return 0, false, err
+	}
+	for staleRows.Next() {
+		var staleID int64
+		if scanErr := staleRows.Scan(&staleID); scanErr != nil {
+			staleRows.Close()
+			return 0, false, scanErr
+		}
+		staleIDs = append(staleIDs, staleID)
+	}
+	if err := staleRows.Err(); err != nil {
+		staleRows.Close()
+		return 0, false, err
+	}
+	staleRows.Close()
+	recordStale := func() {
+		for _, staleID := range staleIDs {
+			p.recordACMEOrderEvent(ctx, staleID, "recover_stale_lock", "canceled", "recovered", "operator_canceled", "stale lock recovered")
+		}
+	}
 	err = tx.QueryRow(ctx, "UPDATE gateway_certificate_order SET status='locked',node_id=$2::uuid,attempt=attempt+1,error_class='',error_message='',next_attempt_at=NULL,started_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=(SELECT id FROM gateway_certificate_order WHERE domain_name=$1 AND status IN ('pending','retry_wait') AND (next_attempt_at IS NULL OR next_attempt_at<=clock_timestamp()) ORDER BY created_at DESC LIMIT 1) RETURNING id", domain, nodeID).Scan(&orderID)
 	if err == nil {
 		if err := tx.Commit(ctx); err != nil {
 			return 0, false, err
 		}
+		recordStale()
 		p.recordACMEOrderEvent(ctx, orderID, "lock", "locked", "started", "", "order processing started")
 		return orderID, true, nil
 	}
@@ -347,6 +376,7 @@ func (p *Postgres) StartACMEOrder(ctx context.Context, domain, nodeID string) (o
 		if err := tx.Commit(ctx); err != nil {
 			return 0, false, err
 		}
+		recordStale()
 		return 0, false, nil
 	}
 	if err := tx.QueryRow(ctx, "INSERT INTO gateway_certificate_order(domains,domain_name,status,node_id,attempt,order_url,error_class,error_message,next_attempt_at,started_at,created_at,updated_at) VALUES(ARRAY[$1],$1,'locked',$2::uuid,1,'','',NULL,NULL,clock_timestamp(),clock_timestamp(),clock_timestamp()) RETURNING id", domain, nodeID).Scan(&orderID); err != nil {
@@ -355,6 +385,7 @@ func (p *Postgres) StartACMEOrder(ctx context.Context, domain, nodeID string) (o
 	if err := tx.Commit(ctx); err != nil {
 		return 0, false, err
 	}
+	recordStale()
 	p.recordACMEOrderEvent(ctx, orderID, "create", "locked", "created", "", "order created")
 	return orderID, true, nil
 }
@@ -419,8 +450,14 @@ func (p *Postgres) FailACMEOrder(ctx context.Context, domainID, orderID int64, m
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, "UPDATE gateway_certificate_order SET status='failed',error_class='permanent',error_message=$2,finished_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1", orderID, sanitizeACMEError(message)); err != nil {
+	var domainName string
+	if err = tx.QueryRow(ctx, "UPDATE gateway_certificate_order SET status='failed',error_class='permanent',error_message=$2,finished_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1 RETURNING domain_name", orderID, sanitizeACMEError(message)).Scan(&domainName); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
+	}
+	if domainName != "" {
+		if err = cancelPendingACMEOrders(ctx, tx, domainName, orderID, "superseded by permanent failure"); err != nil {
+			return err
+		}
 	}
 	if _, err = tx.Exec(ctx, "UPDATE web_domain SET is_use_free_cert=false,free_cert_message=$2 WHERE id=$1", domainID, stableFreeCertMessage(message)); err != nil {
 		return err
@@ -469,11 +506,14 @@ func (p *Postgres) CompleteACMEOrder(ctx context.Context, domainID, orderID int6
 	}
 	defer tx.Rollback(ctx)
 	var certificateID int64
-	err = tx.QueryRow(ctx, "INSERT INTO gateway_certificate(fingerprint,fingerprint_sha256,dns_names,source,status,is_active,not_before,not_after,certificate_pem,private_key_pem,created_at,updated_at) VALUES($1,$2,$3,'acme','active',true,$4,$5,$6,$7,clock_timestamp(),clock_timestamp()) ON CONFLICT(fingerprint) DO UPDATE SET dns_names=excluded.dns_names,source='acme',status='active',is_active=true,not_before=excluded.not_before,not_after=excluded.not_after,certificate_pem=excluded.certificate_pem,private_key_pem=excluded.private_key_pem,updated_at=clock_timestamp() RETURNING id", material.fingerprint, material.fingerprint, material.names, material.notBefore, material.notAfter, material.chainPEM, material.keyPEM).Scan(&certificateID)
+	err = tx.QueryRow(ctx, "INSERT INTO gateway_certificate(fingerprint,fingerprint_sha256,dns_names,issuer,serial_number,source,status,is_active,not_before,not_after,certificate_pem,private_key_pem,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'acme','active',true,$6,$7,$8,$9,clock_timestamp(),clock_timestamp()) ON CONFLICT(fingerprint) DO UPDATE SET dns_names=excluded.dns_names,issuer=excluded.issuer,serial_number=excluded.serial_number,source='acme',status='active',is_active=true,not_before=excluded.not_before,not_after=excluded.not_after,certificate_pem=excluded.certificate_pem,private_key_pem=excluded.private_key_pem,updated_at=clock_timestamp() RETURNING id", material.fingerprint, material.fingerprint, material.names, material.issuer, material.serialNumber, material.notBefore, material.notAfter, material.chainPEM, material.keyPEM).Scan(&certificateID)
 	if err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, "UPDATE gateway_certificate SET is_active=false,replaced_by_id=$2,updated_at=clock_timestamp() WHERE is_active=true AND id<>$2 AND $1=ANY(dns_names)", normalizedDomain, certificateID); err != nil {
+	// Only supersede older certificates whose SAN set is fully covered by the
+	// newly issued certificate, so issuing a single-domain certificate never
+	// deactivates a shared multi-SAN certificate serving other hostnames.
+	if _, err = tx.Exec(ctx, "UPDATE gateway_certificate SET is_active=false,replaced_by_id=$2,updated_at=clock_timestamp() WHERE is_active=true AND id<>$2 AND $1=ANY(dns_names) AND dns_names <@ $3::text[]", normalizedDomain, certificateID, material.names); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(ctx, "UPDATE gateway_certificate_order SET status='valid',certificate_id=$2,error_class='',error_message='',next_attempt_at=NULL,finished_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1", orderID, certificateID); err != nil {
@@ -507,7 +547,16 @@ func (p *Postgres) prepareACMECertificate(chainPEM, keyPEM []byte) (acmeCertific
 		return acmeCertificateMaterial{}, err
 	}
 	fingerprint := fmt.Sprintf("%x", sha256.Sum256(entry.Certificate.Certificate[0]))
-	return acmeCertificateMaterial{fingerprint: fingerprint, names: entry.Names, notBefore: entry.NotBefore, notAfter: entry.NotAfter, chainPEM: chainPEM, keyPEM: keyPEM}, nil
+	return acmeCertificateMaterial{
+		fingerprint:  fingerprint,
+		names:        entry.Names,
+		issuer:       entry.Issuer,
+		serialNumber: entry.SerialNumber,
+		notBefore:    entry.NotBefore,
+		notAfter:     entry.NotAfter,
+		chainPEM:     chainPEM,
+		keyPEM:       keyPEM,
+	}, nil
 }
 
 func sanitizeACMEError(value string) string {

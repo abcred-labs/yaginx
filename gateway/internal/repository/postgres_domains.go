@@ -27,14 +27,18 @@ func (p *Postgres) UpsertDomain(ctx context.Context, value management.DomainUpse
 	if value.FreeCertMessage != nil {
 		msg = *value.FreeCertMessage
 	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return management.Domain{}, err
+	}
+	defer tx.Rollback(ctx)
 	var outID int64
 	var outName, outMsg string
 	var outFree, outVerified bool
-	var err error
 	if value.ID != nil {
-		err = p.pool.QueryRow(ctx, "UPDATE web_domain SET name=$2,is_use_free_cert=$3,is_verified=$4,free_cert_message=$5 WHERE id=$1 RETURNING id,name,is_use_free_cert,is_verified,coalesce(free_cert_message,'')", int64(*value.ID), name, free, verified, msg).Scan(&outID, &outName, &outFree, &outVerified, &outMsg)
+		err = tx.QueryRow(ctx, "UPDATE web_domain SET name=$2,is_use_free_cert=$3,is_verified=$4,free_cert_message=$5 WHERE id=$1 RETURNING id,name,is_use_free_cert,is_verified,coalesce(free_cert_message,'')", int64(*value.ID), name, free, verified, msg).Scan(&outID, &outName, &outFree, &outVerified, &outMsg)
 	} else {
-		err = p.pool.QueryRow(ctx, `INSERT INTO web_domain(name,is_use_free_cert,is_verified,free_cert_message)
+		err = tx.QueryRow(ctx, `INSERT INTO web_domain(name,is_use_free_cert,is_verified,free_cert_message)
 VALUES($1,$2,$3,$4)
 ON CONFLICT (name) WHERE name IS NOT NULL DO UPDATE SET
     is_use_free_cert=EXCLUDED.is_use_free_cert,
@@ -51,9 +55,48 @@ RETURNING id,name,is_use_free_cert,is_verified,coalesce(free_cert_message,'')`, 
 	if outFree {
 		// An operator explicitly (re-)enabling auto-request clears a stopped
 		// automatic renewal.
-		if _, err := p.pool.Exec(ctx, "DELETE FROM gateway_acme_auto_state WHERE domain_name=$1", outName); err != nil {
+		if _, err := tx.Exec(ctx, "DELETE FROM gateway_acme_auto_state WHERE domain_name=$1", outName); err != nil {
 			return management.Domain{}, err
 		}
+	}
+	// Keep website.specifications.hostBindings[*].certificateMode in sync so
+	// toggling auto-renew from the host/website certificate modal is reflected
+	// when opening the website editor later.
+	certMode := "manual"
+	if outFree {
+		certMode = "request"
+	}
+	if _, err := tx.Exec(ctx, `UPDATE website w
+SET specifications = jsonb_set(
+    w.specifications,
+    '{hostBindings}',
+    (
+        SELECT jsonb_agg(
+            CASE
+                WHEN lower(trim(trailing '.' from btrim(COALESCE(binding->>'hostname', '')))) = $1
+                THEN jsonb_set(binding, '{certificateMode}', to_jsonb($2::text), true)
+                ELSE binding
+            END
+        )
+        FROM jsonb_array_elements(
+            CASE WHEN jsonb_typeof(w.specifications->'hostBindings') = 'array' THEN w.specifications->'hostBindings' ELSE '[]'::jsonb END
+        ) AS binding
+    ),
+    false
+),
+update_time = clock_timestamp()
+WHERE EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements(
+          CASE WHEN jsonb_typeof(w.specifications->'hostBindings') = 'array' THEN w.specifications->'hostBindings' ELSE '[]'::jsonb END
+      ) AS binding
+      WHERE lower(trim(trailing '.' from btrim(COALESCE(binding->>'hostname', '')))) = $1
+        AND COALESCE(binding->>'certificateMode', '') <> $2
+  )`, outName, certMode); err != nil {
+		return management.Domain{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return management.Domain{}, err
 	}
 	return management.Domain{
 		ID: management.ID(outID),
@@ -125,7 +168,7 @@ func (p *Postgres) GetDomain(ctx context.Context, key string) (management.Domain
 	var free, verified bool
 	query := domainListQuery + " AND d.id=$1"
 	if _, err := strconv.ParseInt(key, 10, 64); err != nil {
-		query = domainListQuery + " AND d.name=$1"
+		query = domainListQuery + " AND lower(trim(trailing '.' from btrim(d.name)))=lower(trim(trailing '.' from btrim($1)))"
 	}
 	var fingerprint *string
 	var notBefore, notAfter *time.Time
@@ -206,6 +249,12 @@ const domainManagedWhere = `WHERE EXISTS (
             ) AS host(value)
             WHERE lower(trim(trailing '.' from host.value)) = lower(trim(trailing '.' from d.name))
        )
+       OR EXISTS (
+            SELECT 1 FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(w.specifications->'hostBindings') = 'array' THEN w.specifications->'hostBindings' ELSE '[]'::jsonb END
+            ) AS binding
+            WHERE lower(trim(trailing '.' from coalesce(binding->>'hostname',''))) = lower(trim(trailing '.' from d.name))
+       )
 )`
 
 const domainCountQuery = `SELECT count(*) FROM web_domain d ` + domainManagedWhere
@@ -250,6 +299,7 @@ func domainListItem(id int64, name string, free, verified bool, msg string, fing
 		Name:                   ptr(name),
 		AutoRequestCertificate: free,
 		IsVerified:             verified,
+		FreeCertMessage:        ptr(msg),
 		CertSpec:               certSpec,
 	}
 }

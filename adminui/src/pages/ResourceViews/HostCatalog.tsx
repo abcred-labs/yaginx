@@ -2,6 +2,7 @@ import { getResourceCatalog, IResourceCatalog, IResourceHost, ResourceCatalogSta
 import { acmeOrdersPath } from "@/utils/analyticsLinks";
 import { DEFAULT_PAGE_INDEX, DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS } from "@/api/apiTypes";
 import { LocalTime } from "@/components/LocalTime";
+import { CertificateManagerDialog, type CertificateTargetHost } from "@/components/CertificateManagerDialog";
 import { DataToolbar, SignalTag, WorkbenchPage } from "@/ui/workbench";
 import { MonAlert } from "@/ui/monParts";
 import { webDomainDelete } from "@/api/website";
@@ -27,6 +28,17 @@ const HostCatalog: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
+  const [certTarget, setCertTarget] = useState<{ title: string; hosts: CertificateTargetHost[] } | null>(null);
+  const openCertManager = (record: IResourceHost) => {
+    setCertTarget({
+      title: `证书管理 · ${record.host}`,
+      hosts: [{
+        hostname: record.host,
+        autoRenew: record.autoRenew ? record.autoRenew.status === "active" : null,
+        bound: record.websites.length > 0,
+      }],
+    });
+  };
   const load = async (pageIndex = DEFAULT_PAGE_INDEX, pageSize = DEFAULT_PAGE_SIZE, filters: { status?: ResourceCatalogStatus; websiteAssociation?: ResourceCatalogWebsiteAssociation } = { status, websiteAssociation }) => { setLoading(true); setError(""); setSelectedRowKeys([]); try { const result = await getResourceCatalog({ host, status: filters.status, websiteAssociation: filters.websiteAssociation, pageIndex, pageSize }); setCatalog(result.data); } catch (reason) { setError(reason instanceof Error ? reason.message : "无法加载资源目录，请稍后重试。"); } finally { setLoading(false); } };
   useEffect(() => { load(); }, []);
   const removeHost = async (hostName: string) => {
@@ -62,12 +74,20 @@ const HostCatalog: React.FC = () => {
     { id: "websites", header: "关联网站", cell: ({ row }) => row.original.websites.length ? <div className="flex flex-wrap">{row.original.websites.map((website) => <Button key={website.id} variant="link" size="sm" onClick={() => navigate(websiteViewPath(website.id))}>{website.name || website.id}</Button>)}</div> : "—" },
     { id: "certificate", header: "证书", meta: { minWidth: 230 }, cell: ({ row }) => {
       const certificate = row.original.certificate;
-      if (!certificate) return "—";
+      if (!certificate) {
+        return <Button variant="link" size="sm" className="h-auto p-0 text-muted-foreground" onClick={() => openCertManager(row.original)}>无证书 · 配置</Button>;
+      }
       const daysLeft = certificateDaysLeft(certificate.notAfter);
-      return <div className="flex flex-wrap items-center gap-1">
+      return <button
+        type="button"
+        className="flex cursor-pointer flex-wrap items-center gap-1 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        aria-label={`管理 ${row.original.host} 的证书`}
+        title="点击管理证书"
+        onClick={() => openCertManager(row.original)}
+      >
         <SignalTag tone={certificateTone(daysLeft)}>有效至 <LocalTime timestamp={certificate.notAfter} /></SignalTag>
         <span className={daysLeft >= 45 ? "text-success" : daysLeft >= 15 ? "text-warning" : "text-destructive"}>{daysLeft >= 0 ? `剩余 ${daysLeft} 天` : `已过期 ${-daysLeft} 天`}</span>
-      </div>;
+      </button>;
     } },
     { id: "autoRenew", header: "自动申请", meta: { minWidth: 220 }, cell: ({ row }) => {
       const auto = row.original.autoRenew;
@@ -84,22 +104,25 @@ const HostCatalog: React.FC = () => {
       </div>;
     } },
     { id: "lastActivity", header: "最近活动", meta: { minWidth: 180 }, cell: ({ row }) => row.original.lastActivity ? <LocalTime timestamp={row.original.lastActivity} /> : "—" },
-    { id: "actions", header: "操作", meta: { minWidth: 80 }, cell: ({ row }) => {
+    { id: "actions", header: "操作", meta: { minWidth: 128 }, cell: ({ row }) => {
       const bound = row.original.websites.length > 0;
-      return <Button
-        variant="link"
-        size="sm"
-        className="h-auto p-0 text-destructive"
-        disabled={bound}
-        title={bound ? "该 Host 已被站点绑定，请先在站点中移除" : undefined}
-        onClick={() => confirmDanger({
-          title: `删除 ${row.original.host}？`,
-          description: "将移除该 Host 的配置、取消进行中的证书申请，并清除其流量统计与请求记录；已签发的证书不会被删除。",
-          confirmText: "删除",
-          cancelText: "取消",
-          onConfirm: () => removeHost(row.original.host)
-        })}
-      >删除</Button>;
+      return <div className="flex items-center gap-3">
+        <Button variant="link" size="sm" className="h-auto p-0" onClick={() => openCertManager(row.original)}>证书</Button>
+        <Button
+          variant="link"
+          size="sm"
+          className="h-auto p-0 text-destructive"
+          disabled={bound}
+          title={bound ? "该 Host 已被站点绑定，请先在站点中移除" : undefined}
+          onClick={() => confirmDanger({
+            title: `删除 ${row.original.host}？`,
+            description: "将移除该 Host 的配置、取消进行中的证书申请，并清除其流量统计与请求记录；已签发的证书不会被删除。",
+            confirmText: "删除",
+            cancelText: "取消",
+            onConfirm: () => removeHost(row.original.host)
+          })}
+        >删除</Button>
+      </div>;
     } }
   ];
   const paging = { pageIndex: (catalog?.paging.pageIndex ?? DEFAULT_PAGE_INDEX) - 1, pageSize: catalog?.paging.pageSize ?? DEFAULT_PAGE_SIZE };
@@ -153,6 +176,13 @@ const HostCatalog: React.FC = () => {
         selectionLabel: (count) => `已选择 ${count} 个 Host`,
         actions: [{ key: "delete", label: "批量删除", icon: <Trash2 className="size-4" aria-hidden="true" />, destructive: true, onSelect: removeSelected }],
       }}
+    />
+    <CertificateManagerDialog
+      open={Boolean(certTarget)}
+      onOpenChange={(open) => { if (!open) setCertTarget(null); }}
+      title={certTarget?.title}
+      hosts={certTarget?.hosts ?? []}
+      onChanged={() => void reloadCurrent()}
     />
   </WorkbenchPage>;
 };

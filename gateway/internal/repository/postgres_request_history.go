@@ -125,7 +125,7 @@ func (p *Postgres) SearchRequestHistory(ctx context.Context, input management.Re
 		add("request_ts <= $%d", int64(*input.To)*1000+999)
 	}
 	if input.WebsiteID != nil && *input.WebsiteID > 0 {
-		add("EXISTS (SELECT 1 FROM website w WHERE w.id = $%d AND (COALESCE(w.hosts, '[]'::jsonb) ? request_history.host OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(w.specifications->'hostBindings', '[]'::jsonb)) binding WHERE lower(COALESCE(binding->>'hostname', '')) = lower(request_history.host))) )", int64(*input.WebsiteID))
+		add("EXISTS (SELECT 1 FROM website w WHERE w.id = $%d AND (lower(trim(trailing '.' from COALESCE(w.specifications->>'defaultHost', ''))) = lower(trim(trailing '.' from request_history.host)) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(w.hosts) = 'array' THEN w.hosts ELSE '[]'::jsonb END) host(value) WHERE lower(trim(trailing '.' from host.value)) = lower(trim(trailing '.' from request_history.host))) OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(w.specifications->'hostBindings') = 'array' THEN w.specifications->'hostBindings' ELSE '[]'::jsonb END) binding WHERE lower(trim(trailing '.' from COALESCE(binding->>'hostname', ''))) = lower(trim(trailing '.' from request_history.host)))) )", int64(*input.WebsiteID))
 	}
 	if bounds, ok := map[string][2]int{"1xx": {100, 199}, "2xx": {200, 299}, "3xx": {300, 399}, "4xx": {400, 499}, "5xx": {500, 599}, "6xx": {600, 699}}[input.StatusFamily]; ok {
 		args = append(args, bounds[0], bounds[1])

@@ -5,10 +5,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 )
@@ -70,6 +72,69 @@ func TestCompleteChainKeepsLeafWhenAIAIssuerDoesNotMatch(t *testing.T) {
 	}
 	if len(completed.Certificate.Certificate) != 1 {
 		t.Fatalf("certificate count = %d, want original leaf only", len(completed.Certificate.Certificate))
+	}
+}
+
+func TestParsePEMPopulatesIssuerAndSerialNumber(t *testing.T) {
+	issuerDER, issuerKey := testIssuer(t)
+	issuer, err := x509.ParseCertificate(issuerDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafDER, leafKey := testLeaf(t, issuer, issuerKey, "")
+	entry := testEntry(t, leafDER, leafKey)
+	if entry.Certificate.Leaf == nil {
+		t.Fatal("expected parsed Leaf certificate")
+	}
+	if entry.Issuer == "" || !strings.Contains(entry.Issuer, "test issuer") {
+		t.Fatalf("Issuer = %q, want test issuer", entry.Issuer)
+	}
+	if entry.SerialNumber != "2" {
+		t.Fatalf("SerialNumber = %q, want %q", entry.SerialNumber, "2")
+	}
+}
+
+func TestManagerReplaceResolvesOverlappingSANs(t *testing.T) {
+	issuerDER, issuerKey := testIssuer(t)
+	issuer, err := x509.ParseCertificate(issuerDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeCert := func(serial int64, names []string, notAfter time.Time) Entry {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(serial),
+			Subject:      pkix.Name{CommonName: names[0]},
+			DNSNames:     names,
+			NotBefore:    time.Now().Add(-time.Hour),
+			NotAfter:     notAfter,
+			KeyUsage:     x509.KeyUsageDigitalSignature,
+			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, issuer, &key.PublicKey, issuerKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return testEntry(t, der, key)
+	}
+
+	multi := makeCert(10, []string{"a.example.invalid", "b.example.invalid"}, time.Now().Add(24*time.Hour))
+	single := makeCert(20, []string{"a.example.invalid"}, time.Now().Add(48*time.Hour))
+
+	mgr := NewManager()
+	if err := mgr.Replace([]Entry{multi, single}); err != nil {
+		t.Fatalf("Replace with overlapping SANs failed: %v", err)
+	}
+	gotA, err := mgr.GetCertificate(&tls.ClientHelloInfo{ServerName: "a.example.invalid"})
+	if err != nil || gotA == nil || gotA.Leaf.SerialNumber.Int64() != 20 {
+		t.Fatalf("a.example.invalid cert = %v err=%v, want serial 20", gotA, err)
+	}
+	gotB, err := mgr.GetCertificate(&tls.ClientHelloInfo{ServerName: "b.example.invalid"})
+	if err != nil || gotB == nil || gotB.Leaf.SerialNumber.Int64() != 10 {
+		t.Fatalf("b.example.invalid cert = %v err=%v, want serial 10", gotB, err)
 	}
 }
 

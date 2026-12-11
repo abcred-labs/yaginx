@@ -247,13 +247,22 @@ export const webDomainGet = async (data: { id: Int64 }): Promise<IApiRspEnvelop<
   const response = await FetchJson<DomainListItem | null>({ url: '/api/web_domain/get', method: 'GET', params: data });
   return validateResponse(response, (value) => value ? validateDomainID(value) : value);
 };
-export const webDomainUpsert = async (data: DomainUpsertInput): Promise<IApiRspEnvelop<Domain>> => {
-  const response = await FetchJson<Domain>({ url: '/api/web_domain/upsert', method: 'POST', data });
+export interface DomainRequestOptions {
+  ignoreGlobalError?: boolean;
+  signal?: AbortSignal;
+}
+
+export const webDomainGetByName = async (data: { name: string }, options: DomainRequestOptions = {}): Promise<IApiRspEnvelop<DomainListItem | null>> => {
+  const response = await FetchJson<DomainListItem | null>({ url: '/api/web_domain/get_by_name', method: 'GET', params: data, ...options });
+  return validateResponse(response, (value) => value ? validateDomainID(value) : value);
+};
+export const webDomainUpsert = async (data: DomainUpsertInput, options: DomainRequestOptions = {}): Promise<IApiRspEnvelop<Domain>> => {
+  const response = await FetchJson<Domain>({ url: '/api/web_domain/upsert', method: 'POST', data, ...options });
   return validateResponse(response, validateDomainID);
 };
 export const webDomainDelete = (data: { id: Int64 } | { name: string }): Promise<IApiRspEnvelop<Record<string, never>>> => FetchJson({ url: '/api/web_domain/delete', method: 'DELETE', data });
-export const webDomainRequestCertificate = (data: { name: string }): Promise<IApiRspEnvelop<AcmeRequestResult>> => FetchJson({ url: '/api/web_domain/acme/request', method: 'POST', data });
-export const webDomainCertificateStatus = (data: { name: string }): Promise<IApiRspEnvelop<AcmeStatusResult>> => FetchJson({ url: '/api/web_domain/acme/status', method: 'GET', params: data });
+export const webDomainRequestCertificate = (data: { name: string }, options: DomainRequestOptions = {}): Promise<IApiRspEnvelop<AcmeRequestResult>> => FetchJson({ url: '/api/web_domain/acme/request', method: 'POST', data, ...options });
+export const webDomainCertificateStatus = (data: { name: string }, options: DomainRequestOptions = {}): Promise<IApiRspEnvelop<AcmeStatusResult>> => FetchJson({ url: '/api/web_domain/acme/status', method: 'GET', params: data, ...options });
 
 const validateRequestHistoryID = <T extends { id: Int64 }>(record: T): T => {
   requireInt64String(record.id, "请求记录 ID");

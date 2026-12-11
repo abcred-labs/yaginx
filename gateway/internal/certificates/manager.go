@@ -18,10 +18,12 @@ import (
 )
 
 type Entry struct {
-	Names       []string
-	Certificate tls.Certificate
-	NotBefore   time.Time
-	NotAfter    time.Time
+	Names        []string
+	Certificate  tls.Certificate
+	NotBefore    time.Time
+	NotAfter     time.Time
+	Issuer       string
+	SerialNumber string
 }
 type snapshot struct {
 	exact    map[string]Entry
@@ -53,6 +55,16 @@ func NewManager() *Manager {
 	m.current.Store(&snapshot{exact: map[string]Entry{}, wildcard: map[string]Entry{}})
 	return m
 }
+func preferCertificateEntry(candidate, existing Entry) bool {
+	if !candidate.NotAfter.Equal(existing.NotAfter) {
+		return candidate.NotAfter.After(existing.NotAfter)
+	}
+	if len(candidate.Names) != len(existing.Names) {
+		return len(candidate.Names) < len(existing.Names)
+	}
+	return false
+}
+
 func (m *Manager) Replace(entries []Entry) error {
 	next := &snapshot{exact: map[string]Entry{}, wildcard: map[string]Entry{}}
 	for _, entry := range entries {
@@ -72,15 +84,13 @@ func (m *Manager) Replace(entries []Entry) error {
 				return fmt.Errorf("certificate name is empty")
 			}
 			if strings.HasPrefix(name, "*.") {
-				if _, exists := next.wildcard[name]; exists {
-					return fmt.Errorf("duplicate wildcard certificate %q", name)
+				if existing, exists := next.wildcard[name]; !exists || preferCertificateEntry(entry, existing) {
+					next.wildcard[name] = entry
 				}
-				next.wildcard[name] = entry
 			} else {
-				if _, exists := next.exact[name]; exists {
-					return fmt.Errorf("duplicate certificate %q", name)
+				if existing, exists := next.exact[name]; !exists || preferCertificateEntry(entry, existing) {
+					next.exact[name] = entry
 				}
-				next.exact[name] = entry
 			}
 		}
 	}
@@ -149,10 +159,28 @@ func ParsePEM(chainPEM, keyPEM []byte, names []string) (Entry, error) {
 	if err != nil {
 		return Entry{}, err
 	}
+	certificate.Leaf = leaf
 	if len(names) == 0 {
 		names = leaf.DNSNames
 	}
-	return Entry{Names: names, Certificate: certificate, NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter}, nil
+	normalizedNames := make([]string, 0, len(names))
+	for _, raw := range names {
+		if n := normalize(raw); n != "" {
+			normalizedNames = append(normalizedNames, n)
+		}
+	}
+	serial := ""
+	if leaf.SerialNumber != nil {
+		serial = strings.ToUpper(leaf.SerialNumber.Text(16))
+	}
+	return Entry{
+		Names:        normalizedNames,
+		Certificate:  certificate,
+		NotBefore:    leaf.NotBefore,
+		NotAfter:     leaf.NotAfter,
+		Issuer:       leaf.Issuer.String(),
+		SerialNumber: serial,
+	}, nil
 }
 
 // EncodePEM returns a self-contained chain/key representation suitable for an

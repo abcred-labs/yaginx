@@ -1902,6 +1902,7 @@ components:
         name: { type: [string, 'null'] }
         autoRequestCertificate: { type: boolean }
         isVerified: { type: boolean }
+        freeCertMessage: { type: [string, 'null'] }
         certSpec: { $ref: '#/components/schemas/CertSpec' }
     WebDomainEnvelope:
       unevaluatedProperties: false

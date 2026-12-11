@@ -805,7 +805,7 @@ func (p *Postgres) DeleteWebsites(ctx context.Context, ids []int64) (management.
 		return result, err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, "DELETE FROM website WHERE id = ANY($1) RETURNING id, COALESCE(specifications->>'defaultHost',''), hosts", ids)
+	rows, err := tx.Query(ctx, "DELETE FROM website WHERE id = ANY($1) RETURNING id, COALESCE(specifications->>'defaultHost',''), hosts, specifications->'hostBindings'", ids)
 	if err != nil {
 		return result, err
 	}
@@ -815,8 +815,8 @@ func (p *Postgres) DeleteWebsites(ctx context.Context, ids []int64) (management.
 	for rows.Next() {
 		var id int64
 		var defaultHost string
-		var rawHosts []byte
-		if err := rows.Scan(&id, &defaultHost, &rawHosts); err != nil {
+		var rawHosts, rawBindings []byte
+		if err := rows.Scan(&id, &defaultHost, &rawHosts, &rawBindings); err != nil {
 			return result, err
 		}
 		deleted[id] = struct{}{}
@@ -825,12 +825,20 @@ func (p *Postgres) DeleteWebsites(ctx context.Context, ids []int64) (management.
 		if json.Unmarshal(rawHosts, &list) == nil {
 			hostNames = append(hostNames, list...)
 		}
+		var bindings []struct {
+			Hostname string `json:"hostname"`
+		}
+		if json.Unmarshal(rawBindings, &bindings) == nil {
+			for _, binding := range bindings {
+				hostNames = append(hostNames, binding.Hostname)
+			}
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return result, err
 	}
 	rows.Close()
-	if err := deleteOrphanedACMEOrders(ctx, tx, hostNames); err != nil {
+	if err := cleanupOrphanedWebsiteHosts(ctx, tx, hostNames); err != nil {
 		return result, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -846,41 +854,80 @@ func (p *Postgres) DeleteWebsites(ctx context.Context, ids []int64) (management.
 	return result, nil
 }
 
-// deleteOrphanedACMEOrders removes ACME orders (and, via cascade, their logs)
-// for hosts that were bound to just-deleted websites and are no longer bound
-// to any remaining website.
-func deleteOrphanedACMEOrders(ctx context.Context, tx pgx.Tx, hosts []string) error {
+// cleanupOrphanedWebsiteHosts removes ACME orders (and, via cascade, their logs)
+// and disables auto-renewal on web_domain rows for hosts that were bound to
+// just-deleted websites and are no longer bound to any remaining website.
+func cleanupOrphanedWebsiteHosts(ctx context.Context, tx pgx.Tx, hosts []string) error {
 	normalized := make([]string, 0, len(hosts))
+	seen := make(map[string]struct{}, len(hosts))
 	for _, host := range hosts {
 		host = strings.ToLower(strings.TrimRight(strings.TrimSpace(host), "."))
 		if host != "" {
-			normalized = append(normalized, host)
+			if _, ok := seen[host]; !ok {
+				seen[host] = struct{}{}
+				normalized = append(normalized, host)
+			}
 		}
 	}
 	if len(normalized) == 0 {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `DELETE FROM gateway_certificate_order o
-WHERE o.domain_name = ANY($1)
-  AND NOT EXISTS (
+	const websiteReferencesHost = `EXISTS (
     SELECT 1 FROM website w
-    WHERE lower(trim(trailing '.' from coalesce(w.specifications->>'defaultHost',''))) = o.domain_name
+    WHERE lower(trim(trailing '.' from coalesce(w.specifications->>'defaultHost',''))) = %s
        OR EXISTS (
             SELECT 1 FROM jsonb_array_elements_text(
                 CASE WHEN jsonb_typeof(w.hosts) = 'array' THEN w.hosts ELSE '[]'::jsonb END
             ) AS host(value)
-            WHERE lower(trim(trailing '.' from host.value)) = o.domain_name
+            WHERE lower(trim(trailing '.' from host.value)) = %s
        )
-  )`, normalized)
-	return err
+       OR EXISTS (
+            SELECT 1 FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(w.specifications->'hostBindings') = 'array' THEN w.specifications->'hostBindings' ELSE '[]'::jsonb END
+            ) AS binding
+            WHERE lower(trim(trailing '.' from coalesce(binding->>'hostname',''))) = %s
+       )
+  )`
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM gateway_certificate_order o
+WHERE o.domain_name = ANY($1)
+  AND NOT `+websiteReferencesHost, "o.domain_name", "o.domain_name", "o.domain_name"), normalized); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE web_domain d
+SET is_use_free_cert = false
+WHERE lower(trim(trailing '.' from btrim(d.name))) = ANY($1)
+  AND d.is_use_free_cert = true
+  AND NOT `+websiteReferencesHost,
+		"lower(trim(trailing '.' from btrim(d.name)))",
+		"lower(trim(trailing '.' from btrim(d.name)))",
+		"lower(trim(trailing '.' from btrim(d.name)))"), normalized); err != nil {
+		return err
+	}
+	return nil
 }
 
 const websiteHasCertificateQuery = `EXISTS(
     SELECT 1 FROM gateway_certificate c
-    WHERE c.status='active'
+    WHERE lower(c.status)='active'
       AND c.is_active=true
       AND c.not_after > clock_timestamp()
-      AND COALESCE(w.specifications->>'defaultHost', '') = ANY(c.dns_names)
+      AND (
+        lower(trim(trailing '.' from COALESCE(w.specifications->>'defaultHost', ''))) = ANY(c.dns_names)
+        OR EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements_text(
+                CASE WHEN jsonb_typeof(w.hosts) = 'array' THEN w.hosts ELSE '[]'::jsonb END
+            ) AS host(value)
+            WHERE lower(trim(trailing '.' from host.value)) = ANY(c.dns_names)
+        )
+        OR EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(w.specifications->'hostBindings') = 'array' THEN w.specifications->'hostBindings' ELSE '[]'::jsonb END
+            ) AS binding
+            WHERE lower(trim(trailing '.' from COALESCE(binding->>'hostname', ''))) = ANY(c.dns_names)
+        )
+      )
 )`
 
 const websiteResponseQuery = `SELECT w.id,w.name,w.specifications,w.update_time,

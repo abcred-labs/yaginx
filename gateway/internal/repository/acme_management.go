@@ -15,10 +15,10 @@ var acmeLikeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 // ACMECompletedOrderRetention is how long finished (valid) orders are kept.
 const ACMECompletedOrderRetention = 7 * 24 * time.Hour
 
-// PurgeCompletedACMEOrders deletes valid orders finished before the retention
-// window; their logs go with them via ON DELETE CASCADE.
+// PurgeCompletedACMEOrders deletes terminal orders (valid, canceled, failed)
+// finished before the retention window; their logs go with them via ON DELETE CASCADE.
 func (p *Postgres) PurgeCompletedACMEOrders(ctx context.Context, retention time.Duration) (int64, error) {
-	tag, err := p.pool.Exec(ctx, `DELETE FROM gateway_certificate_order WHERE status='valid' AND COALESCE(finished_at,updated_at) < clock_timestamp() - make_interval(secs => $1)`, retention.Seconds())
+	tag, err := p.pool.Exec(ctx, `DELETE FROM gateway_certificate_order WHERE status IN ('valid','canceled','failed') AND COALESCE(finished_at,updated_at) < clock_timestamp() - make_interval(secs => $1)`, retention.Seconds())
 	if err != nil {
 		return 0, err
 	}
@@ -63,7 +63,7 @@ func (p *Postgres) recordACMEOrderEvent(ctx context.Context, orderID int64, oper
 	_ = p.RecordACMEOrderEvent(ctx, orderID, operation, status, result, errorCode, message)
 }
 
-func (p *Postgres) SearchACMEOrders(ctx context.Context, page, size int, domain, status string) (management.ACMEOrderPage, error) {
+func (p *Postgres) SearchACMEOrders(ctx context.Context, page, size int, domain, status string, exact bool) (management.ACMEOrderPage, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -74,17 +74,22 @@ func (p *Postgres) SearchACMEOrders(ctx context.Context, page, size int, domain,
 	var out management.ACMEOrderPage
 	out.PageIndex, out.PageSize = page, size
 	out.Records = make([]management.ACMEOrder, 0)
-	// Domain filter is a case-insensitive substring match; LIKE wildcards in the
-	// user input are escaped so they match literally.
-	domain = strings.ToLower(strings.TrimSpace(domain))
+	// Domain filter is a case-insensitive substring match by default, or exact
+	// match when exact=true (used by per-host certificate management dialogs).
+	domain = strings.ToLower(strings.TrimRight(strings.TrimSpace(domain), "."))
 	pattern := ""
 	if domain != "" {
-		pattern = "%" + acmeLikeEscaper.Replace(domain) + "%"
+		if exact {
+			pattern = domain
+		} else {
+			pattern = "%" + acmeLikeEscaper.Replace(domain) + "%"
+		}
 	}
-	if err := p.pool.QueryRow(ctx, `SELECT count(*) FROM gateway_certificate_order WHERE ($1='' OR domain_name LIKE $1) AND ($2='' OR status=$2)`, pattern, status).Scan(&out.Total); err != nil {
+	where := `WHERE ($1='' OR CASE WHEN $3 THEN domain_name = $1 ELSE domain_name LIKE $1 END) AND ($2='' OR status=$2)`
+	if err := p.pool.QueryRow(ctx, `SELECT count(*) FROM gateway_certificate_order `+where, pattern, status, exact).Scan(&out.Total); err != nil {
 		return out, err
 	}
-	rows, err := p.pool.Query(ctx, `SELECT id,domain_name,status,attempt,error_class,COALESCE(error_message,''),created_at,updated_at,next_attempt_at,finished_at FROM gateway_certificate_order WHERE ($1='' OR domain_name LIKE $1) AND ($2='' OR status=$2) ORDER BY updated_at DESC,id DESC LIMIT $3 OFFSET $4`, pattern, status, size, offset)
+	rows, err := p.pool.Query(ctx, `SELECT id,domain_name,status,attempt,error_class,COALESCE(error_message,''),created_at,updated_at,next_attempt_at,finished_at FROM gateway_certificate_order `+where+` ORDER BY updated_at DESC,id DESC LIMIT $4 OFFSET $5`, pattern, status, exact, size, offset)
 	if err != nil {
 		return out, err
 	}

@@ -1369,6 +1369,7 @@ export interface components {
             name: string | null;
             autoRequestCertificate: boolean;
             isVerified: boolean;
+            freeCertMessage?: string | null;
             certSpec: components["schemas"]["CertSpec"];
         };
         WebDomainEnvelope: components["schemas"]["EnvelopeBase"] & {

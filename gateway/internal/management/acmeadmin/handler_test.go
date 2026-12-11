@@ -21,7 +21,7 @@ type stubStore struct {
 	retryErr    error
 }
 
-func (s stubStore) SearchACMEOrders(context.Context, int, int, string, string) (management.ACMEOrderPage, error) {
+func (s stubStore) SearchACMEOrders(context.Context, int, int, string, string, bool) (management.ACMEOrderPage, error) {
 	return management.ACMEOrderPage{}, nil
 }
 

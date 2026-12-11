@@ -29,7 +29,7 @@ func (p *Postgres) ImportPFX(ctx context.Context, pfx, password []byte) (string,
 	if err != nil {
 		return "", err
 	}
-	_, err = p.pool.Exec(ctx, "INSERT INTO gateway_certificate(fingerprint,fingerprint_sha256,dns_names,source,status,is_active,not_before,not_after,certificate_pem,private_key_pem,created_at,updated_at) VALUES($1,$2,$3,'imported_pfx','active',true,$4,$5,$6,$7,clock_timestamp(),clock_timestamp()) ON CONFLICT(fingerprint) DO NOTHING", fingerprint, fingerprint, entry.Names, entry.NotBefore, entry.NotAfter, chainPEM, keyPEM)
+	_, err = p.pool.Exec(ctx, "INSERT INTO gateway_certificate(fingerprint,fingerprint_sha256,dns_names,issuer,serial_number,source,status,is_active,not_before,not_after,certificate_pem,private_key_pem,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'imported_pfx','active',true,$6,$7,$8,$9,clock_timestamp(),clock_timestamp()) ON CONFLICT(fingerprint) DO NOTHING", fingerprint, fingerprint, entry.Names, entry.Issuer, entry.SerialNumber, entry.NotBefore, entry.NotAfter, chainPEM, keyPEM)
 	if err != nil {
 		return "", err
 	}
@@ -43,7 +43,7 @@ func (p *Postgres) StoreACMECertificate(ctx context.Context, chainPEM, keyPEM []
 		return "", err
 	}
 	fingerprint := fmt.Sprintf("%x", sha256.Sum256(entry.Certificate.Certificate[0]))
-	_, err = p.pool.Exec(ctx, "INSERT INTO gateway_certificate(fingerprint,fingerprint_sha256,dns_names,source,status,is_active,not_before,not_after,certificate_pem,private_key_pem,created_at,updated_at) VALUES($1,$2,$3,'acme','active',true,$4,$5,$6,$7,clock_timestamp(),clock_timestamp()) ON CONFLICT(fingerprint) DO UPDATE SET dns_names=excluded.dns_names,source=excluded.source,status='active',is_active=true,not_before=excluded.not_before,not_after=excluded.not_after,certificate_pem=excluded.certificate_pem,private_key_pem=excluded.private_key_pem,updated_at=clock_timestamp()", fingerprint, fingerprint, entry.Names, entry.NotBefore, entry.NotAfter, chainPEM, keyPEM)
+	_, err = p.pool.Exec(ctx, "INSERT INTO gateway_certificate(fingerprint,fingerprint_sha256,dns_names,issuer,serial_number,source,status,is_active,not_before,not_after,certificate_pem,private_key_pem,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'acme','active',true,$6,$7,$8,$9,clock_timestamp(),clock_timestamp()) ON CONFLICT(fingerprint) DO UPDATE SET dns_names=excluded.dns_names,issuer=excluded.issuer,serial_number=excluded.serial_number,source=excluded.source,status='active',is_active=true,not_before=excluded.not_before,not_after=excluded.not_after,certificate_pem=excluded.certificate_pem,private_key_pem=excluded.private_key_pem,updated_at=clock_timestamp()", fingerprint, fingerprint, entry.Names, entry.Issuer, entry.SerialNumber, entry.NotBefore, entry.NotAfter, chainPEM, keyPEM)
 	if err != nil {
 		return "", err
 	}

@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -13,7 +14,7 @@ import (
 )
 
 type Store interface {
-	SearchACMEOrders(context.Context, int, int, string, string) (management.ACMEOrderPage, error)
+	SearchACMEOrders(context.Context, int, int, string, string, bool) (management.ACMEOrderPage, error)
 	SearchACMEOrderLogs(context.Context, management.ID, management.PageRequest) (management.ACMEOrderLogPage, error)
 	CancelACMEOrder(context.Context, management.ID) error
 	RetryACMEOrderForOperator(context.Context, management.ID) (string, error)
@@ -68,7 +69,9 @@ func (h Handler) LogsSearch(w http.ResponseWriter, r *http.Request) {
 func (h Handler) Search(w http.ResponseWriter, r *http.Request) {
 	page, _ := strconv.Atoi(r.URL.Query().Get("pageIndex"))
 	size, _ := strconv.Atoi(r.URL.Query().Get("pageSize"))
-	out, err := h.Store.SearchACMEOrders(r.Context(), page, size, r.URL.Query().Get("domain"), r.URL.Query().Get("status"))
+	exactParam := strings.TrimSpace(r.URL.Query().Get("exact"))
+	exact := strings.EqualFold(exactParam, "true") || exactParam == "1"
+	out, err := h.Store.SearchACMEOrders(r.Context(), page, size, r.URL.Query().Get("domain"), r.URL.Query().Get("status"), exact)
 	management.RespondStore(w, out, err)
 }
 

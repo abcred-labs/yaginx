@@ -124,6 +124,9 @@ func (w *Worker) ScanOnce(ctx context.Context) {
 	if err := w.store.PruneACMEAttempts(ctx); err != nil {
 		w.logger.Error("prune ACME attempts", "error", err)
 	}
+	if err := w.store.PruneACMEKeyValues(ctx, time.Now().UTC()); err != nil {
+		w.logger.Error("prune ACME key values", "error", err)
+	}
 	domains, err := w.store.ListDomainsDueForRenewal(ctx)
 	if err != nil {
 		w.logger.Error("scan eligible ACME domains", "error", err)

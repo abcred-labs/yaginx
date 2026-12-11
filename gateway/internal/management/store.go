@@ -367,6 +367,7 @@ type DomainListItem struct {
 	Name                   *string            `json:"name"`
 	AutoRequestCertificate bool               `json:"autoRequestCertificate"`
 	IsVerified             bool               `json:"isVerified"`
+	FreeCertMessage        *string            `json:"freeCertMessage,omitempty"`
 	CertSpec               CertificateSummary `json:"certSpec"`
 }
 
