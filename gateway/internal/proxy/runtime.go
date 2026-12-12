@@ -514,8 +514,17 @@ func (r *Runtime) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// A plugin/provider panic must not escape to net/http's process-wide
 	// recovery path, where it would be absent from request history. This is a
 	// pipeline exception rather than an upstream failure.
+	//
+	// Exception: http.ErrAbortHandler is net/http's documented sentinel used by
+	// httputil.ReverseProxy to abort a connection silently (e.g. mid-stream
+	// client disconnect or upstream body copy failure). Re-panic it directly so
+	// the outer defer still records the request's actual proxy classification
+	// and net/http.Server terminates the connection without logging a panic.
 	defer func() {
 		if recovered := recover(); recovered != nil {
+			if isAbortHandlerPanic(recovered) {
+				panic(http.ErrAbortHandler)
+			}
 			if r.InternalPanic != nil {
 				r.InternalPanic(fmt.Errorf("proxy pipeline panic: %v", recovered))
 			}
@@ -1480,6 +1489,14 @@ func (w *responseCapture) Write(value []byte) (int, error) {
 		w.capture.Append(value[:n])
 	}
 	return n, err
+}
+
+func isAbortHandlerPanic(recovered any) bool {
+	if recovered == http.ErrAbortHandler {
+		return true
+	}
+	err, ok := recovered.(error)
+	return ok && errors.Is(err, http.ErrAbortHandler)
 }
 
 func classifyProxyError(request *http.Request, err error) (int, string, string) {

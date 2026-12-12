@@ -159,8 +159,7 @@ func (p *Postgres) SearchRequestHistory(ctx context.Context, input management.Re
 		addPair("(user_agent_os ILIKE '%%' || $%d || '%%' OR user_agent_os_version ILIKE '%%' || $%d || '%%')", input.ClientOS, input.ClientOS)
 	}
 	if input.ClientDeviceType != "" {
-		// Parser output is canonical lowercase, so normalize the input and keep
-		// the predicate indexable by the device-type index.
+		// Parser output is canonical lowercase, so normalize the filter input.
 		add("user_agent_device_type = $%d", strings.ToLower(input.ClientDeviceType))
 	}
 	if input.ClientDevice != "" {

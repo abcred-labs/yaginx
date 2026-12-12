@@ -10,12 +10,15 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -613,13 +616,18 @@ func TestDerivedTransportIsCachedPerOverride(t *testing.T) {
 
 func TestRuntimeClassifiesPipelineExceptionAndInvalidTransport(t *testing.T) {
 	var panicEvent telemetry.Event
+	var internalPanicErr error
 	runtime := New(&Snapshot{Sites: []Site{{Hosts: []string{"pipeline.test"}}}})
 	runtime.ACMEChallenge = func(string) (string, error) { panic("test pipeline exception") }
+	runtime.InternalPanic = func(err error) { internalPanicErr = err }
 	runtime.Record = func(value telemetry.Event) { panicEvent = value }
 	response := httptest.NewRecorder()
 	runtime.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://pipeline.test/.well-known/acme-challenge/panic", nil))
 	if response.Code != 609 || panicEvent.HistoryStatus != 609 || panicEvent.StatusSource != "YaginxPipeline" || panicEvent.ErrorCategory != "ProxyPipelineException" {
 		t.Fatalf("panic response=%d event=%#v", response.Code, panicEvent)
+	}
+	if internalPanicErr == nil || !strings.Contains(internalPanicErr.Error(), "proxy pipeline panic: test pipeline exception") {
+		t.Fatalf("expected InternalPanic to record real pipeline panic, got %v", internalPanicErr)
 	}
 
 	var transportEvent telemetry.Event
@@ -630,6 +638,150 @@ func TestRuntimeClassifiesPipelineExceptionAndInvalidTransport(t *testing.T) {
 	if response.Code != 609 || transportEvent.HistoryStatus != 609 || transportEvent.StatusSource != "YaginxPipeline" || transportEvent.ErrorCategory != "ProxyPipelineException" {
 		t.Fatalf("transport response=%d event=%#v", response.Code, transportEvent)
 	}
+}
+
+func TestRuntimeRePanicsErrAbortHandlerWithoutInternalPanic(t *testing.T) {
+	cases := []struct {
+		name       string
+		panicValue any
+	}{
+		{name: "sentinel", panicValue: http.ErrAbortHandler},
+		{name: "wrapped", panicValue: fmt.Errorf("stream aborted: %w", http.ErrAbortHandler)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var recorded telemetry.Event
+			recordCalls := 0
+			internalPanicCalls := 0
+			runtime := New(&Snapshot{Sites: []Site{{Hosts: []string{"abort.test"}}}})
+			runtime.ACMEChallenge = func(string) (string, error) { panic(tc.panicValue) }
+			runtime.InternalPanic = func(error) { internalPanicCalls++ }
+			runtime.Record = func(value telemetry.Event) {
+				recordCalls++
+				recorded = value
+			}
+
+			var recovered any
+			func() {
+				defer func() { recovered = recover() }()
+				runtime.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://abort.test/.well-known/acme-challenge/abort", nil))
+			}()
+
+			if recovered != http.ErrAbortHandler {
+				t.Fatalf("expected re-panic of http.ErrAbortHandler sentinel, got %#v", recovered)
+			}
+			if internalPanicCalls != 0 {
+				t.Fatalf("http.ErrAbortHandler must not invoke InternalPanic, got %d calls", internalPanicCalls)
+			}
+			if recordCalls != 1 {
+				t.Fatalf("expected outer defer to record event once, got %d", recordCalls)
+			}
+			if recorded.HistoryStatus == 609 || recorded.ErrorCategory == "ProxyPipelineException" {
+				t.Fatalf("http.ErrAbortHandler must not be classified as 609/ProxyPipelineException: %#v", recorded)
+			}
+		})
+	}
+}
+
+func TestRuntimeReverseProxyMidStreamAbortDoesNotTriggerInternalPanic(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Errorf("upstream ResponseWriter does not implement http.Hijacker")
+			return
+		}
+		conn, buf, err := hj.Hijack()
+		if err != nil {
+			t.Errorf("hijack upstream conn: %v", err)
+			return
+		}
+		_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\npartial")
+		_ = buf.Flush()
+		_ = conn.Close()
+	}))
+	defer upstream.Close()
+
+	var mu sync.Mutex
+	var events []telemetry.Event
+	eventCh := make(chan struct{}, 1)
+	internalPanicCalls := 0
+
+	runtime := New(&Snapshot{Sites: []Site{{Hosts: []string{"stream-abort.test"}, Destination: upstream.URL}}})
+	runtime.InternalPanic = func(error) {
+		mu.Lock()
+		internalPanicCalls++
+		mu.Unlock()
+	}
+	runtime.Record = func(value telemetry.Event) {
+		mu.Lock()
+		events = append(events, value)
+		mu.Unlock()
+		select {
+		case eventCh <- struct{}{}:
+		default:
+		}
+	}
+
+	var serverLogs bytes.Buffer
+	var serverLogsMu sync.Mutex
+	proxyServer := httptest.NewUnstartedServer(runtime)
+	proxyServer.Config.ErrorLog = log.New(lockedWriter{mu: &serverLogsMu, w: &serverLogs}, "", 0)
+	proxyServer.Start()
+	defer proxyServer.Close()
+
+	req, err := http.NewRequest(http.MethodGet, proxyServer.URL+"/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "stream-abort.test"
+	resp, err := proxyServer.Client().Do(req)
+	if err == nil {
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+	}
+
+	select {
+	case <-eventCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for recorded proxy event")
+	}
+
+	mu.Lock()
+	gotPanics := internalPanicCalls
+	gotEvents := append([]telemetry.Event(nil), events...)
+	mu.Unlock()
+
+	if gotPanics != 0 {
+		t.Fatalf("expected 0 InternalPanic calls on ReverseProxy abort, got %d", gotPanics)
+	}
+	if len(gotEvents) != 1 {
+		t.Fatalf("expected 1 recorded event, got %d", len(gotEvents))
+	}
+	if gotEvents[0].HistoryStatus != 606 || gotEvents[0].StatusSource != "YaginxProxy" || gotEvents[0].ErrorCategory != "UpstreamResponseBodyFailure" {
+		t.Fatalf("expected 606/YaginxProxy/UpstreamResponseBodyFailure to be preserved, got %#v", gotEvents[0])
+	}
+
+	// Close waits for active server handler goroutines (including net/http.Server's
+	// conn.serve panic recovery defer) to finish before inspecting ErrorLog.
+	proxyServer.Close()
+
+	serverLogsMu.Lock()
+	logsText := serverLogs.String()
+	serverLogsMu.Unlock()
+	if strings.Contains(logsText, "panic serving") {
+		t.Fatalf("net/http.Server should suppress http.ErrAbortHandler panic logs, got %q", logsText)
+	}
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (l lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }
 
 func TestRuntimeClassifiesUnknownRoundTripError(t *testing.T) {
