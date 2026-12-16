@@ -111,7 +111,12 @@ const List: React.FC = () => {
       id: 'primaryHost',
       header: '主站 Host',
       size: 260,
-      cell: ({ row }) => row.original.hostBindings?.find((host) => host.role === 'primary')?.hostname ?? row.original.defaultHost ?? '未配置',
+      cell: ({ row }) => {
+        const primaries = (row.original.hostBindings ?? []).filter((host) => host.role === 'primary').map((host) => host.hostname).filter(Boolean);
+        if (primaries.length === 0) return row.original.defaultHost ?? '未配置';
+        const text = primaries.length > 2 ? `${primaries.slice(0, 2).join('、')} 等 ${primaries.length} 个` : primaries.join('、');
+        return <span className="block max-w-[320px] truncate" title={primaries.join(', ')}>{text}</span>;
+      },
     },
     {
       id: 'aliasHosts',

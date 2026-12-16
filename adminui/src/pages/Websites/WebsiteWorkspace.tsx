@@ -145,7 +145,7 @@ const OverviewSection: React.FC<{ form: WebsiteForm; websiteId: string }> = ({ f
   const rules = (useWatch({ control: form.control, name: 'proxyRules' }) ?? []) as ProxyRule[];
   const maintenance = useWatch({ control: form.control, name: 'isMaintenanceMode' });
   const enabledHosts = hosts.filter((host) => host.enabled !== false);
-  const primary = hosts.find((host) => host.role === 'primary' && host.enabled !== false);
+  const primaryHosts = hosts.filter((host) => host.role === 'primary' && host.enabled !== false && host.hostname?.trim());
   const fallback = rules.find((rule) => rule.isFallback && rule.isEnabled);
   return (
     <div className="flex flex-col gap-5">
@@ -161,7 +161,7 @@ const OverviewSection: React.FC<{ form: WebsiteForm; websiteId: string }> = ({ f
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1">
               <Eyebrow>PRIMARY HOST</Eyebrow>
-              <strong className="text-xl">{primary?.hostname ?? '未配置'}</strong>
+              <strong className="text-xl break-all">{primaryHosts.length > 0 ? primaryHosts.map((host) => host.hostname).join('、') : '未配置'}</strong>
               <span className="text-sm text-muted-foreground">{enabledHosts.length} 个启用入口</span>
             </div>
             <div className="flex flex-col gap-1">
@@ -305,10 +305,6 @@ export const WebsiteWorkspace: React.FC<{ section: WorkspaceSection }> = ({ sect
   const save = async (values: WebsiteUpsertInput) => {
     if (loadState !== 'ready') return;
     const primaryHosts = (values.hostBindings ?? []).filter((host) => host.role === 'primary');
-    if (primaryHosts.length > 1) {
-      notifyError('主机配置无效', '每个站点最多只能有一个主站。');
-      return;
-    }
     if (primaryHosts.some((host) => host.accessMode === 'redirect')) {
       notifyError('主机配置无效', '主站不能配置为跳转模式。');
       return;

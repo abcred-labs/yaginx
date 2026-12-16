@@ -891,6 +891,36 @@ func TestRuntimeRedirectsToPrimaryHostWithEmptyLegacy302(t *testing.T) {
 	}
 }
 
+func TestRuntimeMultiplePrimaryHostsKeepOwnHostOnHTTPSRedirect(t *testing.T) {
+	runtime := New(&Snapshot{Sites: []Site{{
+		RedirectHost:  "primary-a.example.invalid",
+		RedirectHTTPS: true,
+		HostBindings: []HostBinding{
+			{Hostname: "primary-a.example.invalid", Enabled: true, Role: "primary", AccessMode: "proxy"},
+			{Hostname: "primary-b.example.invalid", Enabled: true, Role: "primary", AccessMode: "proxy"},
+			{Hostname: "alias-proxy.example.invalid", Enabled: true, Role: "alias", AccessMode: "proxy"},
+			{Hostname: "alias-redirect.example.invalid", Enabled: true, Role: "alias", AccessMode: "redirect", RedirectStatusCode: http.StatusMovedPermanently},
+		},
+	}}})
+
+	for _, tc := range []struct {
+		url      string
+		wantCode int
+		wantLoc  string
+	}{
+		{"http://primary-a.example.invalid/a?x=1", http.StatusFound, "https://primary-a.example.invalid/a?x=1"},
+		{"http://primary-b.example.invalid/b?y=2", http.StatusFound, "https://primary-b.example.invalid/b?y=2"},
+		{"http://alias-proxy.example.invalid/c", http.StatusFound, "https://primary-a.example.invalid/c"},
+		{"http://alias-redirect.example.invalid/d", http.StatusMovedPermanently, "https://primary-a.example.invalid/d"},
+	} {
+		response := httptest.NewRecorder()
+		runtime.ServeHTTP(response, httptest.NewRequest(http.MethodGet, tc.url, nil))
+		if response.Code != tc.wantCode || response.Header().Get("Location") != tc.wantLoc {
+			t.Fatalf("GET %s => code=%d loc=%q, want code=%d loc=%q", tc.url, response.Code, response.Header().Get("Location"), tc.wantCode, tc.wantLoc)
+		}
+	}
+}
+
 func TestTelemetryCapturesBoundedErrorMetadataWithoutChangingStreams(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Body; got == nil {

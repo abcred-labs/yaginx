@@ -368,8 +368,9 @@ func validateWebsiteUpstreamPools(pools []management.UpstreamPool) error {
 
 func validateWebsiteHostBindings(bindings []management.WebsiteHost) error {
 	seen := map[string]bool{}
-	primary := 0
-	primaryHost := ""
+	primaryHosts := map[string]bool{}
+	firstEnabledPrimary := ""
+	firstPrimary := ""
 	for _, binding := range bindings {
 		host := normalizeResourceHost(binding.Hostname)
 		if host == "" {
@@ -388,8 +389,13 @@ func validateWebsiteHostBindings(bindings []management.WebsiteHost) error {
 			return fmt.Errorf("invalid website host role %q", binding.Role)
 		}
 		if role == "primary" {
-			primary++
-			primaryHost = host
+			primaryHosts[host] = true
+			if firstPrimary == "" {
+				firstPrimary = host
+			}
+			if binding.Enabled && firstEnabledPrimary == "" {
+				firstEnabledPrimary = host
+			}
 			if mode != "" && mode != "proxy" {
 				return fmt.Errorf("primary host %q must use proxy access", host)
 			}
@@ -404,27 +410,28 @@ func validateWebsiteHostBindings(bindings []management.WebsiteHost) error {
 		if certificateMode != "" && certificateMode != "existing" && certificateMode != "request" && certificateMode != "manual" {
 			return fmt.Errorf("invalid website host certificate mode %q", binding.CertificateMode)
 		}
-		if mode == "redirect" {
-			target := primaryHost
-			if binding.RedirectTargetHost != nil && normalizeResourceHost(*binding.RedirectTargetHost) != "" {
-				target = normalizeResourceHost(*binding.RedirectTargetHost)
-			}
-			if target == host {
-				return fmt.Errorf("website host %q cannot redirect to itself", host)
-			}
-		}
 		if binding.RedirectStatusCode != 0 && binding.RedirectStatusCode != 301 && binding.RedirectStatusCode != 308 {
 			return fmt.Errorf("website host %q redirect status must be 301 or 308", host)
 		}
 	}
-	if primary > 1 {
-		return fmt.Errorf("website can have only one primary host")
+	defaultPrimary := firstEnabledPrimary
+	if defaultPrimary == "" {
+		defaultPrimary = firstPrimary
 	}
-	if primary == 1 {
-		for _, binding := range bindings {
-			if strings.EqualFold(strings.TrimSpace(binding.AccessMode), "redirect") && binding.RedirectTargetHost != nil && normalizeResourceHost(*binding.RedirectTargetHost) != primaryHost {
-				return fmt.Errorf("redirect target %q must be the primary host %q", *binding.RedirectTargetHost, primaryHost)
+	for _, binding := range bindings {
+		if !strings.EqualFold(strings.TrimSpace(binding.AccessMode), "redirect") {
+			continue
+		}
+		host := normalizeResourceHost(binding.Hostname)
+		target := defaultPrimary
+		if binding.RedirectTargetHost != nil && normalizeResourceHost(*binding.RedirectTargetHost) != "" {
+			target = normalizeResourceHost(*binding.RedirectTargetHost)
+			if len(primaryHosts) > 0 && !primaryHosts[target] {
+				return fmt.Errorf("redirect target %q must be a primary host", *binding.RedirectTargetHost)
 			}
+		}
+		if target == host {
+			return fmt.Errorf("website host %q cannot redirect to itself", host)
 		}
 	}
 	return nil

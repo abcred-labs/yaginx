@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"yaginx-gateway/internal/management"
 	"yaginx-gateway/internal/proxy"
 )
 
@@ -307,5 +308,53 @@ func TestDecodeProxySiteResponseHeaderTimeout(t *testing.T) {
 		if got := decode(raw).ResponseHeaderTimeout; got != 0 {
 			t.Fatalf("%s should inherit the global timeout, got %v", raw, got)
 		}
+	}
+}
+
+func TestMultiplePrimaryHostsSnapshotAndValidation(t *testing.T) {
+	site, err := decodeProxySite(99, "multi-primary", []byte(`{
+		"defaultHost":"legacy.example.invalid",
+		"hostBindings":[
+			{"hostname":"disabled-primary.example.invalid","enabled":false,"role":"primary","accessMode":"proxy"},
+			{"hostname":"primary-a.example.invalid","enabled":true,"role":"primary","accessMode":"proxy"},
+			{"hostname":"primary-b.example.invalid","enabled":true,"role":"primary","accessMode":"proxy"},
+			{"hostname":"alias-redirect.example.invalid","enabled":true,"role":"alias","accessMode":"redirect","redirectStatusCode":301}
+		]
+	}`), []byte(`[]`), []byte(`[]`), []byte(`{}`), []byte(`[]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if site.RedirectHost != "primary-a.example.invalid" {
+		t.Fatalf("redirect host = %q, want first enabled primary", site.RedirectHost)
+	}
+
+	targetB := "primary-b.example.invalid"
+	targetNonPrimary := "alias-proxy.example.invalid"
+	valid := []management.WebsiteHost{
+		{Hostname: "alias-redirect.example.invalid", Enabled: true, Role: "alias", AccessMode: "redirect"},
+		{Hostname: "primary-a.example.invalid", Enabled: true, Role: "primary", AccessMode: "proxy"},
+		{Hostname: "primary-b.example.invalid", Enabled: true, Role: "primary", AccessMode: "proxy"},
+		{Hostname: "alias-to-b.example.invalid", Enabled: true, Role: "alias", AccessMode: "redirect", RedirectTargetHost: &targetB},
+		{Hostname: "alias-proxy.example.invalid", Enabled: true, Role: "alias", AccessMode: "proxy"},
+	}
+	if err := validateWebsiteHostBindings(valid); err != nil {
+		t.Fatalf("expected valid multiple primaries, got %v", err)
+	}
+
+	invalidTarget := []management.WebsiteHost{
+		{Hostname: "primary-a.example.invalid", Enabled: true, Role: "primary", AccessMode: "proxy"},
+		{Hostname: "primary-b.example.invalid", Enabled: true, Role: "primary", AccessMode: "proxy"},
+		{Hostname: "alias-proxy.example.invalid", Enabled: true, Role: "alias", AccessMode: "proxy"},
+		{Hostname: "alias-redirect.example.invalid", Enabled: true, Role: "alias", AccessMode: "redirect", RedirectTargetHost: &targetNonPrimary},
+	}
+	if err := validateWebsiteHostBindings(invalidTarget); err == nil {
+		t.Fatal("expected non-primary redirect target to fail validation")
+	}
+
+	invalidPrimaryMode := []management.WebsiteHost{
+		{Hostname: "primary-a.example.invalid", Enabled: true, Role: "primary", AccessMode: "redirect"},
+	}
+	if err := validateWebsiteHostBindings(invalidPrimaryMode); err == nil {
+		t.Fatal("expected primary host with redirect mode to fail validation")
 	}
 }

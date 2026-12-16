@@ -623,6 +623,9 @@ func (r *Runtime) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	if site.RedirectHTTPS && req.TLS == nil {
 		host := site.RedirectHost
+		if binding != nil && strings.EqualFold(binding.Role, "primary") {
+			host = normalizedHost(req.Host)
+		}
 		if host == "" {
 			host = strings.Split(req.Host, ":")[0]
 		}

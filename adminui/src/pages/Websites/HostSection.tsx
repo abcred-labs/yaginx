@@ -69,11 +69,9 @@ const HostRow: React.FC<HostRowProps> = ({ form, index, statusByHost, loadingByH
   const isPrimary = binding?.role === 'primary';
 
   const makePrimary = () => {
-    const bindings = (form.getValues('hostBindings') ?? []).map((item, itemIndex) => ({
-      ...item,
-      role: itemIndex === index ? 'primary' as const : 'alias' as const,
-      accessMode: itemIndex === index ? 'proxy' as const : item.accessMode,
-    }));
+    const bindings = (form.getValues('hostBindings') ?? []).map((item, itemIndex) => (
+      itemIndex === index ? { ...item, role: 'primary' as const, accessMode: 'proxy' as const } : item
+    ));
     form.setValue('hostBindings', bindings, { shouldDirty: true });
   };
 
@@ -117,7 +115,7 @@ const HostRow: React.FC<HostRowProps> = ({ form, index, statusByHost, loadingByH
         {binding?.accessMode === 'redirect' ? (
           <>
             <RadioField name={`hostBindings.${index}.redirectStatusCode`} label="跳转状态码" defaultValue={308} options={[{ label: '308', value: 308 }, { label: '301', value: 301 }]} />
-            <TextField name={`hostBindings.${index}.redirectTargetHost`} label="目标 Host（留空使用主站）" placeholder="www.example.com" />
+            <TextField name={`hostBindings.${index}.redirectTargetHost`} label="目标 Host（留空默认使用首个主站）" placeholder="www.example.com" />
           </>
         ) : null}
       </FieldGrid>

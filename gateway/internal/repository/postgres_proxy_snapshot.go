@@ -388,6 +388,7 @@ func decodeProxySite(id int64, name string, specifications, hosts, rules, transf
 		if err := json.Unmarshal(encoded, &bindings); err != nil {
 			return proxy.Site{}, fmt.Errorf("website %d host bindings: %w", id, err)
 		}
+		site.RedirectHost = ""
 		for _, binding := range bindings {
 			if binding.Hostname == "" {
 				continue
@@ -403,7 +404,7 @@ func decodeProxySite(id int64, name string, specifications, hosts, rules, transf
 			}
 			normalizedHostname := normalizeResourceHost(binding.Hostname)
 			site.HostBindings = append(site.HostBindings, proxy.HostBinding{Hostname: normalizedHostname, Enabled: binding.Enabled, Role: binding.Role, AccessMode: binding.AccessMode, RedirectStatusCode: binding.RedirectStatusCode, RedirectTargetHost: normalizeResourceHost(binding.RedirectTargetHost)})
-			if strings.EqualFold(binding.Role, "primary") && binding.Enabled {
+			if strings.EqualFold(binding.Role, "primary") && binding.Enabled && site.RedirectHost == "" {
 				site.RedirectHost = normalizedHostname
 			}
 		}
