@@ -1,11 +1,12 @@
 import {
-  Alert, AlertDescription, AlertTitle, Badge, Button, DataTable, Form, FormControl, FormDescription, FormField,
-  FormItem, FormLabel, FormMessage, Input, InputNumber, Select, SelectContent, SelectItem, SelectTrigger,
-  SelectValue, Switch, Tabs, TabsContent, TabsList, TabsTrigger, Textarea, confirm,
+  Alert, AlertDescription, AlertTitle, Badge, Button, DataTable, Descriptions, Form, FormControl, FormDescription, FormField,
+  FormItem, FormLabel, FormMessage, Input, InputNumber, Select, SelectClearButton, SelectContent, SelectItem, SelectTrigger,
+  SelectValue, Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, Switch, Tabs, TabsContent, TabsList, TabsTrigger,
+  Textarea, Tooltip, TooltipContent, TooltipTrigger, confirm,
 } from '@modra/react';
 import type { ColumnDef } from '@tanstack/react-table';
-import React, { useEffect, useMemo, useState } from 'react';
-import { useForm } from 'react-hook-form';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useForm, useWatch } from 'react-hook-form';
 import type { Control } from 'react-hook-form';
 import { Link } from 'react-router-dom';
 import { useCapabilities } from '@/hooks/useCapabilities';
@@ -31,8 +32,9 @@ import {
   searchGatewayNodes,
   type GatewayNode,
 } from '@/api/gatewayNode';
+import { confirmDanger } from '@/ui/confirmAction';
 import { notifyError, notifySuccess } from '@/ui/notify';
-import { SectionCard, WorkbenchPage, useUrlTab } from '@/ui/workbench';
+import { DataToolbar, SectionCard, WorkbenchPage, useUrlTab } from '@/ui/workbench';
 
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
@@ -233,6 +235,33 @@ const RUNTIME_GROUP_KEYS = ['proxy', 'collection', 'acme', 'logging', 'network',
 
 type EditableGroup = 'proxy' | 'collection' | 'acme' | 'logging' | 'network';
 
+const ACME_PROD_DIRECTORY = 'https://acme-v02.api.letsencrypt.org/directory';
+const ACME_STAGING_DIRECTORY = 'https://acme-staging-v02.api.letsencrypt.org/directory';
+
+const isPlaceholderAcmeEmail = (email?: string | null): boolean => {
+  const trimmed = String(email ?? '').trim().toLowerCase();
+  if (!trimmed || !trimmed.includes('@')) return true;
+  const domain = trimmed.split('@')[1] ?? '';
+  return !domain || domain === 'example.com' || domain === 'example.org' || domain === 'example.net' || domain.endsWith('.example');
+};
+
+const CLUSTER_NODE_CONFIG_EXAMPLE = `{
+  "configVersion": 1,
+  "database": {
+    "dsn": "postgres://yaginx:<PASSWORD>@<PG_HOST>:5432/yaginx?sslmode=require"
+  },
+  "ports": {
+    "bindAddress": "0.0.0.0",
+    "http": 80,
+    "https": 443,
+    "proxyHttp": 9080,
+    "proxyHttps": 9443,
+    "management": 9090
+  }
+}`;
+
+const formatUnixTime = (seconds?: number | null): string => (seconds ? new Date(seconds * 1000).toLocaleString() : '—');
+
 const GROUP_FIELD_MAPPINGS: Record<Exclude<EditableGroup, 'network'>, Array<{ key: string; path: string[] }>> = {
   proxy: [
     { key: 'runtime.proxy.activity_timeout', path: ['proxy', 'activityTimeout'] },
@@ -253,6 +282,7 @@ const GROUP_FIELD_MAPPINGS: Record<Exclude<EditableGroup, 'network'>, Array<{ ke
   ],
   acme: [
     { key: 'runtime.acme.email', path: ['acme', 'email'] },
+    { key: 'runtime.acme.directory_url', path: ['acme', 'directoryURL'] },
     { key: 'runtime.acme.key_value_endpoint_url', path: ['acme', 'keyValueEndpointURL'] },
     { key: 'runtime.acme.renew_before', path: ['acme', 'renewBefore'] },
   ],
@@ -540,10 +570,27 @@ const RuntimeSettings: React.FC = () => {
   };
 
   const { control } = form;
+  const watchedAcmeEmail = useWatch({ control, name: 'acme.email' }) as string | undefined;
+  const watchedAcmeDir = useWatch({ control, name: 'acme.directoryURL' }) as string | undefined;
+  const acmeDirPreset = watchedAcmeDir === ACME_STAGING_DIRECTORY
+    ? 'staging'
+    : (!watchedAcmeDir || watchedAcmeDir === ACME_PROD_DIRECTORY)
+      ? 'production'
+      : 'custom';
   const overrideCount = Object.keys(overrides).length;
 
   return (
     <SectionCard title="运行参数" description="每个参数以独立 Key-Value 仅存覆盖项，未覆盖项自动沿用代码默认值。可先分 Tab 保存，再统一滚动重启。">
+      {status?.pendingRestart ? (
+        <Alert variant="warning" className="mb-4">
+          <AlertTitle>存在待重启生效的运行配置变更</AlertTitle>
+          <AlertDescription className="mt-1 flex flex-wrap items-center gap-3">
+            <span>已保存的参数（含 ACME 邮箱、CA 目录等）在滚动重启节点前不会生效。</span>
+            <Button type="button" size="sm" loading={restarting} onClick={() => void triggerRestart()}>立即滚动重启</Button>
+            {!isLiteMode ? <Link className="text-sm font-medium text-primary hover:underline" to="/systems/nodes">查看节点状态 →</Link> : null}
+          </AlertDescription>
+        </Alert>
+      ) : null}
       <Form {...form} layout="vertical">
         <form onSubmit={(event) => { event.preventDefault(); if (runtimeGroup !== 'advanced') void saveGroup(runtimeGroup as EditableGroup); }} noValidate>
           <Tabs value={runtimeGroup} onValueChange={setRuntimeGroup}>
@@ -601,30 +648,95 @@ const RuntimeSettings: React.FC = () => {
               </div>
             </TabsContent>
             <TabsContent value="acme">
-              <div className={GRID}>
-                <TextField
-                  control={control}
-                  name="acme.email"
-                  label="ACME 账户邮箱"
-                  labelExtra={renderOverrideBadge('runtime.acme.email')}
-                  placeholder="operator@example.com"
-                  rules={{ pattern: { value: /^[^\s@]+@[^\s@]+\.[^\s@]+$/, message: '请输入有效邮箱' } }}
-                />
-                <TextField
-                  control={control}
-                  name="acme.keyValueEndpointURL"
-                  label="远程 Challenge Endpoint（可选）"
-                  labelExtra={renderOverrideBadge('runtime.acme.key_value_endpoint_url')}
-                  placeholder="http://other-yaginx:9090"
-                  className="md:col-span-2"
-                  extra="留空使用本节点管理 endpoint；填写后必须指向同集群其他 Yaginx 节点"
-                />
-                <TextField control={control} name="acme.renewBefore" label="提前续期" labelExtra={renderOverrideBadge('runtime.acme.renew_before')} placeholder="168h" />
-                <Alert variant="info" className="md:col-span-2">
-                  <AlertTitle>ACME 与本地 Challenge endpoint 始终运行</AlertTitle>
-                  <AlertDescription>
-                    证书申请范围在站点 Host 配置中选择“自动申请 ACME 证书”。Directory URL 默认使用 Let’s Encrypt production。
-                    <Link className="ml-2 font-medium text-primary hover:underline" to="/systems/acme">查看 ACME 订单</Link>
+              <div className="flex flex-col gap-4">
+                {isPlaceholderAcmeEmail(watchedAcmeEmail) ? (
+                  <Alert variant="warning">
+                    <AlertTitle>请先填写真实的 ACME 账户邮箱</AlertTitle>
+                    <AlertDescription>
+                      当前邮箱为默认占位值或无效（Let’s Encrypt 会拒绝 <code>example.com</code> 域名）。请改为真实运维邮箱（例如 <code>ops@yourdomain.com</code>），保存后点击「滚动重启节点」生效。
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+
+                <div className={GRID}>
+                  <TextField
+                    control={control}
+                    name="acme.email"
+                    label="ACME 账户邮箱"
+                    labelExtra={renderOverrideBadge('runtime.acme.email')}
+                    placeholder="ops@yourdomain.com"
+                    extra="用于向 CA 注册 ACME 账户及接收证书到期提醒"
+                    rules={{
+                      validate: (value: string) => {
+                        const trimmed = String(value ?? '').trim();
+                        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) return '请输入有效邮箱';
+                        if (isPlaceholderAcmeEmail(trimmed)) return '不能使用 example.com 等占位域名，请填写真实邮箱';
+                        return true;
+                      },
+                    }}
+                  />
+                  <div className="flex flex-col gap-1.5">
+                    <FieldHeader label="ACME CA 环境" extra={renderOverrideBadge('runtime.acme.directory_url')} />
+                    <Select
+                      value={acmeDirPreset}
+                      onValueChange={(value) => {
+                        if (value === 'production') form.setValue('acme.directoryURL', ACME_PROD_DIRECTORY, { shouldDirty: true });
+                        else if (value === 'staging') form.setValue('acme.directoryURL', ACME_STAGING_DIRECTORY, { shouldDirty: true });
+                      }}
+                    >
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="production">Let’s Encrypt 生产环境（推荐）</SelectItem>
+                        <SelectItem value="staging">Let’s Encrypt Staging（联调测试）</SelectItem>
+                        <SelectItem value="custom">自定义 ACME Directory URL</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <span className="text-xs text-muted-foreground">首次联调可先切 Staging 避免触发生产频控</span>
+                  </div>
+                  <TextField
+                    control={control}
+                    name="acme.renewBefore"
+                    label="提前续期"
+                    labelExtra={renderOverrideBadge('runtime.acme.renew_before')}
+                    placeholder="360h"
+                    extra="默认 360h（到期前 15 天自动续期），例如 168h = 7 天"
+                  />
+                  <TextField
+                    control={control}
+                    name="acme.directoryURL"
+                    label="CA Directory URL"
+                    placeholder={ACME_PROD_DIRECTORY}
+                    className="md:col-span-3"
+                    extra="选择上方环境会自动填充；也可直接输入私有 ACME CA（如 Step-CA / Pebble）的 Directory URL"
+                  />
+                </div>
+
+                <details className="rounded-md border bg-muted/20 px-3 py-2.5">
+                  <summary className="cursor-pointer text-sm font-medium">
+                    高级 / 兼容选项：远程 Challenge Endpoint（标准单节点与多节点集群请保持留空）
+                  </summary>
+                  <div className="mt-3">
+                    <TextField
+                      control={control}
+                      name="acme.keyValueEndpointURL"
+                      label="远程 Challenge Endpoint（可选）"
+                      labelExtra={renderOverrideBadge('runtime.acme.key_value_endpoint_url')}
+                      placeholder="留空（默认使用本节点管理端口读写共享数据库）"
+                      extra="标准单节点及共享 PostgreSQL 多节点集群均应留空。仅异构/旧版兼容场景才需指向同集群另一节点管理地址（不可指向节点自身）。"
+                    />
+                  </div>
+                </details>
+
+                <Alert variant="info">
+                  <AlertTitle>ACME 配置与检测步骤（仅支持 HTTP-01）</AlertTitle>
+                  <AlertDescription className="mt-1 space-y-1 text-sm">
+                    <p>1. <strong>前置条件</strong>：目标域名公网 DNS（A/AAAA）已指向本网关，且公网 <strong>TCP 80 端口</strong>可访问 <code>/.well-known/acme-challenge/</code>（暂不支持 DNS-01 与 <code>*.example.com</code> 通配符证书）。</p>
+                    <p>2. <strong>生效全局配置</strong>：填写上方邮箱并点击「保存本组配置」，再点击「滚动重启节点」。</p>
+                    <p>3. <strong>预检与签发</strong>：前往「Host 目录」或「站点配置」打开证书管理，先点击「连通性预检」（不消耗 CA 配额），通过后再开启自动续期并申请证书。</p>
+                    <div className="flex flex-wrap gap-4 pt-1">
+                      <Link className="font-medium text-primary hover:underline" to="/resource/hosts">前往 Host 目录管理证书 →</Link>
+                      <Link className="font-medium text-primary hover:underline" to="/systems/acme">查看 ACME 订单 →</Link>
+                    </div>
                   </AlertDescription>
                 </Alert>
               </div>
@@ -881,50 +993,201 @@ const SmtpSettings: React.FC = () => {
 const Nodes: React.FC = () => {
   const [rows, setRows] = useState<GatewayNode[]>([]);
   const [loading, setLoading] = useState(false);
+  const [keyword, setKeyword] = useState('');
+  const [statusFilter, setStatusFilter] = useState<string | undefined>(undefined);
+  const [selectedNode, setSelectedNode] = useState<GatewayNode | null>(null);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [runtimeStatus, setRuntimeStatus] = useState<any>(null);
+  const [disableReason, setDisableReason] = useState('operator request');
+  const reasonRef = useRef('operator request');
+  reasonRef.current = disableReason;
 
-  const load = async () => {
-    setLoading(true);
+  const load = useCallback(async (options?: { silent?: boolean; keyword?: string; status?: string }) => {
+    if (!options?.silent) setLoading(true);
     try {
-      const response = await searchGatewayNodes({ pageIndex: 1, pageSize: 200 });
-      if (response.code === 200) setRows(response.data.records);
+      const kw = (options && 'keyword' in options ? options.keyword : keyword)?.trim() || undefined;
+      const st = options && 'status' in options ? options.status : statusFilter;
+      const reqOptions = { ignoreGlobalError: Boolean(options?.silent) };
+      const [response, statusRes] = await Promise.all([
+        searchGatewayNodes({ pageIndex: 1, pageSize: 200, keyword: kw, status: st }, reqOptions),
+        getRuntimeSettingStatus(reqOptions),
+      ]);
+      if (response.code === 200) {
+        const records = response.data.records ?? [];
+        setRows(records);
+        setSelectedNode((prev) => (prev ? (records.find((item) => item.nodeId === prev.nodeId) ?? prev) : null));
+      }
+      if (statusRes.code === 200) setRuntimeStatus(statusRes.data);
+    } catch {
+      if (!options?.silent) {
+        // 非静默请求已由全局请求层提示错误
+      }
     } finally {
-      setLoading(false);
+      if (!options?.silent) setLoading(false);
+    }
+  }, [keyword, statusFilter]);
+
+  useEffect(() => { void load(); }, [statusFilter]);
+
+  const hasTransitioning = useMemo(
+    () => rows.some((row) =>
+      row.status === 'draining'
+      || row.restartGeneration !== row.observedRestartGeneration
+      || row.reloadGeneration !== row.observedReloadGeneration,
+    ),
+    [rows],
+  );
+
+  useEffect(() => {
+    const interval = hasTransitioning ? 3000 : 10000;
+    const timer = window.setInterval(() => { void load({ silent: true }); }, interval);
+    return () => window.clearInterval(timer);
+  }, [hasTransitioning, load]);
+
+  const summary = useMemo(() => {
+    let online = 0;
+    let stale = 0;
+    let draining = 0;
+    let disabled = 0;
+    let syncErrors = 0;
+    const revisions = new Set<string>();
+    for (const node of rows) {
+      if (node.status === 'active') {
+        if (node.stale) stale++;
+        else online++;
+        if (node.appliedRevision) revisions.add(node.appliedRevision);
+      } else if (node.status === 'draining') {
+        draining++;
+      } else if (node.status === 'disabled') {
+        disabled++;
+      }
+      if (node.lastSnapshotError) syncErrors++;
+    }
+    return { total: rows.length, online, stale, draining, disabled, syncErrors, revisionConsistent: revisions.size <= 1 };
+  }, [rows]);
+
+  const runAction = async (promise: Promise<any>, message: string) => {
+    const rsp = await promise;
+    if (rsp?.code && rsp.code !== 200) {
+      if (rsp.msg || rsp.errMsg) notifyError(rsp.msg || rsp.errMsg);
+      return;
+    }
+    notifySuccess(message);
+    await load();
+  };
+
+  const confirmRestartNode = (node: GatewayNode) => {
+    void confirm({
+      title: `重启节点 ${node.displayName || node.nodeId}？`,
+      description: '节点将先排空现有业务连接（drain），再重启进程以加载最新运行参数。单节点集群期间会有短暂中断。',
+      confirmText: '确认重启',
+      onConfirm: () => runAction(restartGatewayNode(node.nodeId), '节点重启已排队'),
+    });
+  };
+
+  const confirmDisableNode = (node: GatewayNode) => {
+    setDisableReason('operator request');
+    void confirmDanger({
+      title: `禁用节点 ${node.displayName || node.nodeId}？`,
+      description: '禁用后该节点将立即停止承载业务流量与 ACME 任务。当前不支持在线重新启用，如需恢复请先删除该节点记录并重启目标服务器上的 yaginx 服务。',
+      confirmText: '确认禁用',
+      cancelText: '取消',
+      onConfirm: () => runAction(disableGatewayNode(node.nodeId, reasonRef.current.trim() || 'operator request'), '节点已禁用'),
+    });
+  };
+
+  const confirmDeleteNode = (node: GatewayNode) => {
+    void confirmDanger({
+      title: `删除节点记录 ${node.displayName || node.nodeId}？`,
+      description: '将从控制面清理该离线/已禁用节点的注册信息；若目标服务器仍在运行并连接同一数据库，重启服务后会重新自动注册。',
+      confirmText: '确认删除',
+      cancelText: '取消',
+      onConfirm: () => runAction(deleteGatewayNode(node.nodeId), '节点已删除'),
+    });
+  };
+
+  const copyText = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      notifySuccess(`已复制${label}`);
+    } catch {
+      notifyError('复制失败，请手动选中复制');
     }
   };
 
-  useEffect(() => { void load(); }, []);
-
-  const action = async (promise: Promise<unknown>, message: string) => {
-    await promise;
-    notifySuccess(message);
-    await load();
+  const renderNodeStatus = (node: GatewayNode) => {
+    if (node.status === 'active' && node.stale) {
+      return <Badge variant="destructive">心跳超时</Badge>;
+    }
+    const textMap: Record<GatewayNode['status'], string> = {
+      active: '在线',
+      draining: '排空中',
+      disabled: '已禁用',
+    };
+    return <Badge variant={statusVariant[node.status]}>{textMap[node.status] ?? node.status}</Badge>;
   };
 
   const columns = useMemo<ColumnDef<GatewayNode, unknown>[]>(() => [
     {
       accessorKey: 'displayName',
       header: '节点',
-      cell: ({ row }) => (
-        <span className="flex flex-col">
-          <strong>{row.original.displayName || '未命名节点'}</strong>
-          <small className="text-muted-foreground">{row.original.nodeId}</small>
-        </span>
-      ),
-      meta: { minWidth: 200 },
+      cell: ({ row }) => {
+        const node = row.original;
+        return (
+          <button
+            type="button"
+            className="flex flex-col text-left hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
+            onClick={() => setSelectedNode(node)}
+          >
+            <strong>{node.displayName || '未命名节点'}</strong>
+            <small className="font-mono text-muted-foreground">{node.nodeId}</small>
+          </button>
+        );
+      },
+      meta: { minWidth: 220 },
     },
-    { accessorKey: 'status', header: '状态', cell: ({ row }) => <Badge variant={statusVariant[row.original.status]}>{row.original.status}</Badge> },
-    { accessorKey: 'nodeNumber', header: '编号', cell: ({ row }) => row.original.nodeNumber ?? '-' },
-    { accessorKey: 'softwareVersion', header: '版本' },
-    { accessorKey: 'appliedRevision', header: '配置 Revision' },
+    { accessorKey: 'status', header: '状态', cell: ({ row }) => renderNodeStatus(row.original) },
+    { accessorKey: 'nodeNumber', header: '编号', cell: ({ row }) => row.original.nodeNumber ?? '—' },
+    { accessorKey: 'softwareVersion', header: '版本', cell: ({ row }) => row.original.softwareVersion || '—' },
+    {
+      id: 'sync',
+      header: '配置同步',
+      meta: { minWidth: 180 },
+      cell: ({ row }) => {
+        const node = row.original;
+        const pendingReload = node.reloadGeneration !== node.observedReloadGeneration;
+        return (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-mono text-xs">Rev {node.appliedRevision || '—'}</span>
+            {pendingReload ? <Badge variant="warning">待 Reload</Badge> : null}
+            {node.lastSnapshotError ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span><Badge variant="destructive">同步失败</Badge></span>
+                </TooltipTrigger>
+                <TooltipContent className="max-w-sm break-all">{node.lastSnapshotError}</TooltipContent>
+              </Tooltip>
+            ) : null}
+          </div>
+        );
+      },
+    },
     {
       id: 'restart',
       header: '重启状态',
-      cell: ({ row }) => row.original.restartGeneration === row.original.observedRestartGeneration ? '正常' : '待重启',
+      cell: ({ row }) => {
+        const pending = row.original.restartGeneration !== row.original.observedRestartGeneration;
+        return pending ? <Badge variant="warning">待重启</Badge> : <span className="text-muted-foreground">正常</span>;
+      },
     },
     {
       accessorKey: 'lastHeartbeatAt',
       header: '最近心跳',
-      cell: ({ row }) => row.original.lastHeartbeatAt ? new Date(row.original.lastHeartbeatAt * 1000).toLocaleString() : '-',
+      cell: ({ row }) => (
+        <span className={row.original.stale ? 'text-destructive font-medium' : undefined}>
+          {formatUnixTime(row.original.lastHeartbeatAt)}
+        </span>
+      ),
     },
     {
       id: 'actions',
@@ -934,22 +1197,195 @@ const Nodes: React.FC = () => {
         const node = row.original;
         return (
           <span className="flex items-center gap-2 whitespace-nowrap">
-            {node.status === 'active' ? <Button size="sm" variant="outline" onClick={() => void action(reloadGatewayNode(node.nodeId), '节点 reload 已请求')}>Reload</Button> : null}
-            {node.status === 'active' ? <Button size="sm" variant="outline" onClick={() => void action(restartGatewayNode(node.nodeId), '节点重启已排队')}>重启</Button> : null}
-            {node.status === 'active' ? <Button size="sm" variant="destructive-outline" onClick={() => void action(disableGatewayNode(node.nodeId, 'operator request'), '节点已禁用')}>禁用</Button> : null}
-            {(node.status === 'disabled' || node.stale) ? <Button size="sm" variant="destructive-outline" onClick={() => void action(deleteGatewayNode(node.nodeId), '节点已删除')}>删除</Button> : null}
+            <Button size="sm" variant="outline" onClick={() => setSelectedNode(node)}>详情</Button>
+            {node.status === 'active' && !node.stale ? (
+              <Button size="sm" variant="outline" onClick={() => void runAction(reloadGatewayNode(node.nodeId), '节点 reload 已请求')}>Reload</Button>
+            ) : null}
+            {node.status === 'active' ? (
+              <Button size="sm" variant="outline" onClick={() => confirmRestartNode(node)}>重启</Button>
+            ) : null}
+            {node.status === 'active' ? (
+              <Button size="sm" variant="destructive-outline" onClick={() => confirmDisableNode(node)}>禁用</Button>
+            ) : null}
+            {(node.status === 'disabled' || node.stale) ? (
+              <Button size="sm" variant="destructive-outline" onClick={() => confirmDeleteNode(node)}>删除</Button>
+            ) : null}
           </span>
         );
       },
     },
-    // action 只依赖稳定的 setState 与 API，列定义无需随其重建
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  ], []);
+  ], [load]);
 
   return (
-    <SectionCard title="节点列表" description="节点启动后自动注册并承载业务流量。">
-      <DataTable columns={columns} data={rows} getRowId={(row) => row.nodeId} loading={loading} showPagination pageSizeOptions={[10, 20, 50]} />
-    </SectionCard>
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-4 py-3 text-sm">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant="success">在线 {summary.online}</Badge>
+          {summary.stale > 0 ? <Badge variant="destructive">心跳超时 {summary.stale}</Badge> : null}
+          {summary.draining > 0 ? <Badge variant="warning">排空中 {summary.draining}</Badge> : null}
+          {summary.disabled > 0 ? <Badge variant="secondary">已禁用 {summary.disabled}</Badge> : null}
+          {summary.syncErrors > 0 ? <Badge variant="destructive">配置同步异常 {summary.syncErrors}</Badge> : null}
+          {summary.online > 1 ? (
+            <Badge variant={summary.revisionConsistent ? 'success' : 'warning'}>
+              {summary.revisionConsistent ? '配置 Revision 一致' : '节点 Revision 不一致'}
+            </Badge>
+          ) : null}
+          {runtimeStatus?.pendingRestart ? (
+            <Badge variant="warning">存在待应用运行参数</Badge>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" size="sm" variant="outline" asChild>
+            <Link to="/systems/runtime">运行配置</Link>
+          </Button>
+          <Button type="button" size="sm" onClick={() => setGuideOpen(true)}>
+            接入新节点指南
+          </Button>
+        </div>
+      </div>
+
+      <SectionCard
+        title="节点列表"
+        description="所有连接同一 PostgreSQL 数据库的 Yaginx 节点启动后会自动注册并同步配置（每 10 秒自动刷新；节点状态变更时每 3 秒刷新）。"
+      >
+        <DataToolbar
+          actions={(
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="outline" loading={loading} onClick={() => void load()}>刷新</Button>
+            </div>
+          )}
+        >
+          <Input
+            className="w-64"
+            placeholder="按主机名或指纹搜索"
+            aria-label="搜索节点"
+            value={keyword}
+            onChange={(e) => setKeyword(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') void load({ keyword: e.currentTarget.value }); }}
+          />
+          <Select
+            value={statusFilter ?? ''}
+            onValueChange={(value) => setStatusFilter(value || undefined)}
+          >
+            <SelectTrigger aria-label="节点状态筛选" className="w-[140px]">
+              <SelectValue placeholder="全部状态" />
+              {statusFilter ? <SelectClearButton aria-label="清除状态筛选" onClear={() => setStatusFilter(undefined)} /> : null}
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="active">在线 / active</SelectItem>
+              <SelectItem value="draining">排空中 / draining</SelectItem>
+              <SelectItem value="disabled">已禁用 / disabled</SelectItem>
+            </SelectContent>
+          </Select>
+          <Button type="button" variant="outline" onClick={() => void load()}>查询</Button>
+        </DataToolbar>
+        <DataTable columns={columns} data={rows} getRowId={(row) => row.nodeId} loading={loading} showPagination pageSizeOptions={[10, 20, 50]} />
+      </SectionCard>
+
+      <Sheet open={Boolean(selectedNode)} onOpenChange={(open) => { if (!open) setSelectedNode(null); }}>
+        <SheetContent className="w-full overflow-y-auto sm:max-w-[560px]">
+          <SheetHeader>
+            <SheetTitle>{selectedNode ? `节点详情 · ${selectedNode.displayName || '未命名节点'}` : '节点详情'}</SheetTitle>
+            <SheetDescription>查看节点标识、心跳、配置同步与重启代次等诊断信息。</SheetDescription>
+          </SheetHeader>
+          {selectedNode ? (
+            <div className="mt-4 flex flex-col gap-4">
+              {selectedNode.lastSnapshotError ? (
+                <Alert variant="destructive">
+                  <AlertTitle>最近一次配置快照同步失败（已回退 LKG）</AlertTitle>
+                  <AlertDescription className="mt-1 break-all font-mono text-xs">{selectedNode.lastSnapshotError}</AlertDescription>
+                </Alert>
+              ) : null}
+              {selectedNode.stale ? (
+                <Alert variant="warning">
+                  <AlertTitle>节点心跳已超时</AlertTitle>
+                  <AlertDescription>请检查目标服务器的 yaginx.service 进程状态及 PostgreSQL 网络连通性。</AlertDescription>
+                </Alert>
+              ) : null}
+              <Descriptions
+                bordered
+                column={1}
+                items={[
+                  { key: 'status', label: '当前状态', children: renderNodeStatus(selectedNode) },
+                  { key: 'nodeId', label: 'Node ID', children: <span className="font-mono text-xs break-all">{selectedNode.nodeId}</span> },
+                  { key: 'nodeNumber', label: '节点编号', children: selectedNode.nodeNumber ?? '—' },
+                  { key: 'version', label: '软件版本 / Git SHA', children: <span className="font-mono text-xs">{selectedNode.softwareVersion || '—'} {selectedNode.gitSha ? `(${selectedNode.gitSha.slice(0, 12)})` : ''}</span> },
+                  { key: 'fingerprint', label: '机器指纹 (SHA-256)', children: <span className="font-mono text-xs break-all">{selectedNode.machineFingerprint || '—'}</span> },
+                  { key: 'reason', label: '状态原因', children: selectedNode.stateReason || '—' },
+                  { key: 'revision', label: '已应用配置 Revision', children: <span className="font-mono text-xs">{selectedNode.appliedRevision || '—'}</span> },
+                  { key: 'reload', label: 'Reload 代次 (目标 / 已观察)', children: <span className="font-mono text-xs">{selectedNode.reloadGeneration} / {selectedNode.observedReloadGeneration}</span> },
+                  { key: 'restart', label: '重启代次 (目标 / 已观察)', children: <span className="font-mono text-xs">{selectedNode.restartGeneration} / {selectedNode.observedRestartGeneration}</span> },
+                  { key: 'heartbeat', label: '最近心跳时间', children: formatUnixTime(selectedNode.lastHeartbeatAt) },
+                  { key: 'snapshot', label: '最近快照同步时间', children: formatUnixTime(selectedNode.lastSnapshotAt) },
+                  { key: 'drain', label: '开始排空时间', children: formatUnixTime(selectedNode.drainStartedAt) },
+                  { key: 'disabled', label: '禁用时间', children: formatUnixTime(selectedNode.disabledAt) },
+                  { key: 'created', label: '首次注册时间', children: formatUnixTime(selectedNode.createdAt) },
+                ]}
+              />
+            </div>
+          ) : null}
+        </SheetContent>
+      </Sheet>
+
+      <Sheet open={guideOpen} onOpenChange={setGuideOpen}>
+        <SheetContent className="w-full overflow-y-auto sm:max-w-[640px]">
+          <SheetHeader>
+            <SheetTitle>接入新集群节点指南</SheetTitle>
+            <SheetDescription>Yaginx 集群基于共享 PostgreSQL 15+ 自动发现，无需在控制台手动录入服务器 IP。</SheetDescription>
+          </SheetHeader>
+          <div className="mt-4 flex flex-col gap-4 text-sm">
+            <Alert variant="info">
+              <AlertTitle>两层配置边界</AlertTitle>
+              <AlertDescription className="mt-1 space-y-1">
+                <p><strong>本地配置（/etc/yaginx/config.json）</strong>：仅包含数据库连接 <code>database.dsn</code>、监听端口 <code>ports</code>、HTTP/3 开关等单机参数。</p>
+                <p><strong>集群共享配置（控制台「运行配置」）</strong>：代理超时、ACME 邮箱与 CA、日志级别、管理网段、站点与证书等均存于 PostgreSQL，新节点接入后自动同步。</p>
+              </AlertDescription>
+            </Alert>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h4 className="font-medium">1. 在新服务器准备最小 /etc/yaginx/config.json</h4>
+                <Button type="button" size="sm" variant="outline" onClick={() => void copyText(CLUSTER_NODE_CONFIG_EXAMPLE, '配置模板')}>复制模板</Button>
+              </div>
+              <pre className="overflow-x-auto rounded-md border bg-muted/40 p-3 font-mono text-xs leading-relaxed">
+                {CLUSTER_NODE_CONFIG_EXAMPLE}
+              </pre>
+              <p className="text-xs text-muted-foreground">将 <code>&lt;PASSWORD&gt;</code> 与 <code>&lt;PG_HOST&gt;</code> 替换为当前集群共享的 PostgreSQL 凭据与地址，文件权限保持 <code>0600 root:root</code>。</p>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h4 className="font-medium">2. 启动前自检与上线命令</h4>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void copyText('sudo yaginx doctor --check-db\nsudo systemctl enable --now yaginx\ncurl -fsS http://127.0.0.1:9090/health/ready', '检测命令')}
+                >
+                  复制命令
+                </Button>
+              </div>
+              <pre className="overflow-x-auto rounded-md border bg-muted/40 p-3 font-mono text-xs leading-relaxed">
+{`# 校验本机 JSON 配置与 PostgreSQL 15+ 连通性
+sudo yaginx doctor --check-db
+
+# 启动服务（自动生成 Node ID 并注册为在线状态）
+sudo systemctl enable --now yaginx
+
+# 验证节点就绪探针（按实际管理端口调整）
+curl -fsS http://127.0.0.1:9090/health/ready`}
+              </pre>
+            </div>
+
+            <div className="space-y-1 text-xs text-muted-foreground">
+              <p>• 新节点启动后约 5 秒内会出现在本页「节点列表」中，自动分配唯一节点编号并同步当前站点快照与证书。</p>
+              <p>• 若使用公网负载均衡器（L4/L7）分发流量，请确保将业务 80/443 端口指向集群各节点，并在「运行配置 → 访问网段」配置好 PROXY Protocol 或七层真实 IP 信任网段。</p>
+            </div>
+          </div>
+        </SheetContent>
+      </Sheet>
+    </div>
   );
 };
 
@@ -957,10 +1393,10 @@ export type SystemSettingSection = 'runtime' | 'nodes' | 'notifications';
 
 export const SystemSetting: React.FC<{ section?: SystemSettingSection }> = ({ section = 'runtime' }) => {
   const pageMeta = section === 'nodes'
-    ? { title: '节点与发布', description: '执行节点 reload、重启、禁用和清理操作。' }
+    ? { title: '节点与发布', description: '查看集群节点健康状态、配置同步情况，并执行 reload、重启、禁用和清理操作。' }
     : section === 'notifications'
       ? { title: '通知', description: '配置密码恢复和系统通知使用的 SMTP 服务。' }
-      : { title: '运行配置', description: '管理所有已批准节点共享的运行参数。' };
+      : { title: '运行配置', description: '管理所有在线节点共享的运行参数。' };
   return (
     <WorkbenchPage eyebrow="SYSTEM / CONTROL PLANE" title={pageMeta.title} description={pageMeta.description}>
       {section === 'nodes' ? <Nodes /> : section === 'notifications' ? <SmtpSettings /> : <RuntimeSettings />}

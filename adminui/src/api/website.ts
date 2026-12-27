@@ -69,6 +69,25 @@ export interface AcmeRequestResult {
   message: string;
 }
 
+export interface AcmePreflightCheck {
+  name: string;
+  status: 'pass' | 'warn' | 'fail' | 'skipped' | string;
+  message: string;
+  details?: string[];
+}
+
+export interface AcmePreflightResult {
+  hostname: string;
+  ready: boolean;
+  errorClass?: string;
+  summary: string;
+  email?: string;
+  directoryURL?: string;
+  resolvedIPs?: string[];
+  checks: AcmePreflightCheck[];
+  checkedAt: string;
+}
+
 export interface AcmeStatusResult {
   hostname: string;
   certificate?: HostCertificateStatus | null;
@@ -262,6 +281,7 @@ export const webDomainUpsert = async (data: DomainUpsertInput, options: DomainRe
 };
 export const webDomainDelete = (data: { id: Int64 } | { name: string }): Promise<IApiRspEnvelop<Record<string, never>>> => FetchJson({ url: '/api/web_domain/delete', method: 'DELETE', data });
 export const webDomainRequestCertificate = (data: { name: string; force?: boolean }, options: DomainRequestOptions = {}): Promise<IApiRspEnvelop<AcmeRequestResult>> => FetchJson({ url: '/api/web_domain/acme/request', method: 'POST', data, ...options });
+export const webDomainPreflightCertificate = (data: { name: string }, options: DomainRequestOptions = {}): Promise<IApiRspEnvelop<AcmePreflightResult>> => FetchJson({ url: '/api/web_domain/acme/preflight', method: 'POST', data, ...options });
 export const webDomainCertificateStatus = (data: { name: string }, options: DomainRequestOptions = {}): Promise<IApiRspEnvelop<AcmeStatusResult>> => FetchJson({ url: '/api/web_domain/acme/status', method: 'GET', params: data, ...options });
 
 const validateRequestHistoryID = <T extends { id: Int64 }>(record: T): T => {

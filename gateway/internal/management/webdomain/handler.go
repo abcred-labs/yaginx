@@ -73,11 +73,31 @@ type ACMEOrderStatus struct {
 	ErrorMessage  string         `json:"errorMessage"`
 }
 
+type ACMEPreflightCheck struct {
+	Name    string   `json:"name"`
+	Status  string   `json:"status"`
+	Message string   `json:"message"`
+	Details []string `json:"details,omitempty"`
+}
+
+type ACMEPreflightResult struct {
+	Hostname     string               `json:"hostname"`
+	Ready        bool                 `json:"ready"`
+	ErrorClass   string               `json:"errorClass,omitempty"`
+	Summary      string               `json:"summary"`
+	Email        string               `json:"email,omitempty"`
+	DirectoryURL string               `json:"directoryURL,omitempty"`
+	ResolvedIPs  []string             `json:"resolvedIPs,omitempty"`
+	Checks       []ACMEPreflightCheck `json:"checks"`
+	CheckedAt    time.Time            `json:"checkedAt"`
+}
+
 // ACME is the optional ACME-trigger slice. A deployment that does not wire
 // one up answers both operations with 501, matching the systemerrors pattern.
 type ACME interface {
 	RequestNow(ctx context.Context, domainName string, force bool) (ACMERequestResult, error)
 	Status(ctx context.Context, domainName string) (ACMEStatusResult, error)
+	Preflight(ctx context.Context, domainName string) (ACMEPreflightResult, error)
 }
 
 type Handler struct {
@@ -94,6 +114,7 @@ func (h Handler) Routes(r chi.Router) {
 	r.Get("/web_domain/get_by_name", h.GetByName)
 	r.Delete("/web_domain/delete", h.Delete)
 	r.Post("/web_domain/acme/request", h.RequestCertificate)
+	r.Post("/web_domain/acme/preflight", h.PreflightCertificate)
 	r.Get("/web_domain/acme/status", h.CertificateStatus)
 }
 
@@ -180,6 +201,20 @@ func (h Handler) RequestCertificate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := h.ACME.RequestNow(r.Context(), input.Name, input.Force)
+	management.RespondStore(w, out, err)
+}
+
+func (h Handler) PreflightCertificate(w http.ResponseWriter, r *http.Request) {
+	if h.ACME == nil {
+		management.Fail(w, http.StatusNotImplemented, "ACME 未启用")
+		return
+	}
+	input, err := management.DecodeTypedJSONBody[acmeRequestBody](r.Body, h.BodyMax)
+	if err != nil {
+		management.Fail(w, http.StatusBadRequest, management.RequestError(err))
+		return
+	}
+	out, err := h.ACME.Preflight(r.Context(), input.Name)
 	management.RespondStore(w, out, err)
 }
 

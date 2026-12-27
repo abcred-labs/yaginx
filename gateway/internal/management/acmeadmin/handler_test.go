@@ -52,6 +52,10 @@ func (s stubACME) Status(context.Context, string) (webdomain.ACMEStatusResult, e
 	return webdomain.ACMEStatusResult{}, nil
 }
 
+func (s stubACME) Preflight(context.Context, string) (webdomain.ACMEPreflightResult, error) {
+	return webdomain.ACMEPreflightResult{}, nil
+}
+
 func TestRetryTriggersACMERequestNow(t *testing.T) {
 	acmeStub := stubACME{
 		called: make(chan string, 1),

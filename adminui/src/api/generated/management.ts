@@ -441,6 +441,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/web_domain/acme/preflight": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["webDomainAcmePreflight"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/web_domain/acme/status": {
         parameters: {
             query?: never;
@@ -1533,6 +1549,28 @@ export interface components {
         };
         AcmeRequestEnvelope: components["schemas"]["EnvelopeBase"] & {
             data: components["schemas"]["AcmeRequestResult"];
+        };
+        AcmePreflightCheck: {
+            name: string;
+            /** @enum {string} */
+            status: "pass" | "warn" | "fail" | "skipped";
+            message: string;
+            details?: string[];
+        };
+        AcmePreflightResult: {
+            hostname: string;
+            ready: boolean;
+            errorClass?: string;
+            summary: string;
+            email?: string;
+            directoryURL?: string;
+            resolvedIPs?: string[];
+            checks: components["schemas"]["AcmePreflightCheck"][];
+            /** Format: date-time */
+            checkedAt: string;
+        };
+        AcmePreflightEnvelope: components["schemas"]["EnvelopeBase"] & {
+            data: components["schemas"]["AcmePreflightResult"];
         };
         AcmeStatusResult: {
             hostname: string;
@@ -3624,6 +3662,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AcmeRequestEnvelope"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["InternalError"];
+        };
+    };
+    webDomainAcmePreflight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcmeRequestBody"];
+            };
+        };
+        responses: {
+            /** @description Non-mutating ACME HTTP-01 preflight diagnostic report for a domain. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AcmePreflightEnvelope"];
                 };
             };
             400: components["responses"]["BadRequest"];

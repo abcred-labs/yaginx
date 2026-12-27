@@ -79,8 +79,10 @@ export const patchRuntimeSetting = (data: {
 export const restartRuntimeNodes = (): Promise<IApiRspEnvelop<RuntimeSettingStatus>> =>
   FetchJson({ url: '/api/system_setting/runtime/restart', method: 'POST' });
 
-export const getRuntimeSettingStatus = (): Promise<IApiRspEnvelop<RuntimeSettingStatus>> =>
-  FetchJson({ url: '/api/system_setting/runtime/status', method: 'GET' });
+export const getRuntimeSettingStatus = (
+  options?: { ignoreGlobalError?: boolean; signal?: AbortSignal },
+): Promise<IApiRspEnvelop<RuntimeSettingStatus>> =>
+  FetchJson({ url: '/api/system_setting/runtime/status', method: 'GET', ...options });
 
 export const getRuntimeAccessContext = (): Promise<IApiRspEnvelop<RuntimeAccessContext>> =>
   FetchJson({ url: '/api/system_setting/runtime/access-context', method: 'GET' });

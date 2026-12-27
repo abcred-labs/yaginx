@@ -216,6 +216,12 @@ func (w *Worker) RequestNow(ctx context.Context, domain repository.ACMEDomain, f
 	return w.processDomain(ctx, domain, repository.ACMETriggerManual, force)
 }
 
+// Diagnose runs a non-mutating HTTP-01 preflight check for domainName without
+// creating an ACME order or consuming automatic renewal retry budget.
+func (w *Worker) Diagnose(ctx context.Context, domainName string) PreflightReport {
+	return DiagnoseDomain(ctx, domainName, w.config.Email, w.config.DirectoryURL, w.config.Provider, nil, nil)
+}
+
 func (w *Worker) processDomain(ctx context.Context, domain repository.ACMEDomain, trigger string, force bool) ProcessResult {
 	normalized := normalizeDomain(domain.Name)
 	if normalized == "" {

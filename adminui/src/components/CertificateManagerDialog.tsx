@@ -9,8 +9,10 @@ import {
 import {
   webDomainCertificateStatus,
   webDomainGetByName,
+  webDomainPreflightCertificate,
   webDomainRequestCertificate,
   webDomainUpsert,
+  type AcmePreflightResult,
   type AcmeStatusResult,
   type DomainListItem,
 } from '@/api/website';
@@ -68,6 +70,13 @@ const ORDER_STATUS_META: Record<string, { variant: BadgeVariant; text: string }>
 
 const CANCELABLE_STATUSES = new Set(['pending', 'locked', 'authorizing', 'finalizing', 'retry_wait']);
 const RETRYABLE_STATUSES = new Set(['failed', 'canceled', 'retry_wait']);
+const PREFLIGHT_CHECK_LABELS: Record<string, string> = {
+  config: '全局配置与邮箱',
+  domain: '域名格式校验',
+  kv: 'Challenge KV 存储',
+  dns: '公网 DNS 解析',
+  http01: 'HTTP-01 (80 端口) 探活',
+};
 
 const normalizeHost = (value: string) => value.trim().toLowerCase().replace(/\.+$/, '');
 
@@ -165,6 +174,9 @@ export const CertificateManagerDialog: React.FC<CertificateManagerDialogProps> =
   const [error, setError] = useState('');
   const [togglingAuto, setTogglingAuto] = useState(false);
   const [requesting, setRequesting] = useState(false);
+  const [preflighting, setPreflighting] = useState(false);
+  const [preflightReport, setPreflightReport] = useState<AcmePreflightResult | null>(null);
+  const [preflightError, setPreflightError] = useState('');
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [orderLogs, setOrderLogs] = useState<Record<string, ACMEOrderLog[]>>({});
@@ -192,6 +204,8 @@ export const CertificateManagerDialog: React.FC<CertificateManagerDialogProps> =
     setDomainRecord(null);
     setOrders([]);
     setError('');
+    setPreflightReport(null);
+    setPreflightError('');
     setExpandedOrderId(null);
     setOrderLogs({});
     setOrderLogErrors({});
@@ -339,6 +353,29 @@ export const CertificateManagerDialog: React.FC<CertificateManagerDialogProps> =
     }
   };
 
+  const handlePreflight = async () => {
+    const targetHost = activeHost;
+    if (!targetHost || preflighting) return;
+    setPreflighting(true);
+    setPreflightError('');
+    try {
+      const response = await webDomainPreflightCertificate({ name: targetHost }, { ignoreGlobalError: true });
+      if (activeHostRef.current !== targetHost) return;
+      if (response.code === 200 && response.data) {
+        setPreflightReport(response.data);
+      } else {
+        setPreflightReport(null);
+        setPreflightError(response.errMsg || '预检未能完成，请稍后重试。');
+      }
+    } catch (reason) {
+      if (activeHostRef.current !== targetHost) return;
+      setPreflightReport(null);
+      setPreflightError(extractErrorMessage(reason, '预检未能完成，请稍后重试。'));
+    } finally {
+      setPreflighting(false);
+    }
+  };
+
   const confirmForceRenew = () => {
     if (!activeHost || !isBound || !autoRenew || loading || mutationInFlight || forceConfirmOpenRef.current) return;
     const targetHost = activeHost;
@@ -483,6 +520,16 @@ export const CertificateManagerDialog: React.FC<CertificateManagerDialogProps> =
                     <Button
                       type="button"
                       size="sm"
+                      variant="outline"
+                      disabled={!activeHost || preflighting}
+                      loading={preflighting}
+                      onClick={() => void handlePreflight()}
+                    >
+                      连通性预检
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
                       disabled={!isBound || !autoRenew || loading || mutationInFlight}
                       loading={requesting}
                       onClick={() => void handleRequestCertificate(false)}
@@ -502,6 +549,48 @@ export const CertificateManagerDialog: React.FC<CertificateManagerDialogProps> =
                     ) : null}
                   </div>
                 </div>
+
+                {preflightError ? <MonAlert type="error" message={`预检失败：${preflightError}`} /> : null}
+                {preflightReport ? (
+                  <div className="space-y-2 rounded-md border bg-muted/20 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant={preflightReport.ready ? 'success' : 'destructive'}>
+                          {preflightReport.ready ? '预检通过' : '预检未通过'}
+                        </Badge>
+                        <span className="text-sm font-medium">{preflightReport.summary}</span>
+                      </div>
+                      <span className="text-xs text-muted-foreground">
+                        不消耗 CA 配额 · {formatDateTime(preflightReport.checkedAt)}
+                      </span>
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      {preflightReport.checks.map((check) => (
+                        <div key={check.name} className="rounded border bg-background/70 px-2.5 py-2 text-xs">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge variant={check.status === 'pass' ? 'success' : check.status === 'warn' ? 'warning' : 'destructive'}>
+                              {check.status === 'pass' ? '通过' : check.status === 'warn' ? '警告' : '失败'}
+                            </Badge>
+                            <span className="font-medium">{PREFLIGHT_CHECK_LABELS[check.name] ?? check.name}</span>
+                            <span className="text-muted-foreground">{check.message}</span>
+                          </div>
+                          {check.details && check.details.length > 0 ? (
+                            <ul className="mt-1.5 list-disc space-y-0.5 pl-5 font-mono text-[11px] text-muted-foreground">
+                              {check.details.map((detail, idx) => <li key={idx} className="break-all">{detail}</li>)}
+                            </ul>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                    {preflightReport.errorClass === 'invalid_email' ? (
+                      <div className="pt-1 text-xs">
+                        <Link className="font-medium text-primary hover:underline" to="/systems/runtime?group=acme" onClick={() => onOpenChange(false)}>
+                          前往修正全局 ACME 邮箱 →
+                        </Link>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
 
                 {domainRecord?.freeCertMessage ? (
                   <MonAlert type="warning" message={`上次申请提示：${domainRecord.freeCertMessage}`} />

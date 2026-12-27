@@ -24,6 +24,56 @@ The complete field table is maintained in the
 | `observability` | JSON logs, metrics, health paths and optional OTLP tracing |
 | `upgrade` | Manual upgrade manifest URL, package component and readiness timeout |
 
+## Multi-node cluster setup
+
+Yaginx clusters are coordinated through a shared PostgreSQL 15+ database—there
+is no central controller and no need to manually register server IPs in the
+console.
+
+### Local vs. shared configuration
+
+- **Node-local (`/etc/yaginx/config.json`)**: `database.dsn`, `ports`,
+  `listeners.http3`, and `node.*` paths/timeouts.
+- **Cluster-shared (Management console → Runtime settings)**: proxy timeouts,
+  ACME email/directory/renewal window, logging, management/PROXY/real-IP CIDRs,
+  websites, hosts, and certificates. Shared updates propagate automatically via
+  PostgreSQL `LISTEN/NOTIFY` and periodic revision polling.
+
+### Adding a node
+
+1. Install Yaginx on the new host and write a minimal `/etc/yaginx/config.json`
+   (`0600 root:root`) pointing at the shared PostgreSQL instance:
+
+```json
+{
+  "configVersion": 1,
+  "database": {
+    "dsn": "postgres://yaginx:<PASSWORD>@<PG_HOST>:5432/yaginx?sslmode=require"
+  },
+  "ports": {
+    "bindAddress": "0.0.0.0",
+    "http": 80,
+    "https": 443,
+    "proxyHttp": 9080,
+    "proxyHttps": 9443,
+    "management": 9090
+  }
+}
+```
+
+2. Validate the local configuration and PostgreSQL 15+ connectivity before
+   starting the service:
+
+```bash
+sudo yaginx doctor --check-db
+sudo systemctl enable --now yaginx
+curl -fsS http://127.0.0.1:9090/health/ready
+```
+
+3. On first boot, the node generates its persistent `nodeId` and machine
+   fingerprint, registers as `active`, receives a unique `nodeNumber`, and
+   appears under **System → Nodes & Release** (`/systems/nodes`).
+
 ## Management exposure
 
 The management listener is intentionally separate from public business

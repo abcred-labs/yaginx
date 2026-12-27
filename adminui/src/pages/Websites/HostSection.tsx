@@ -61,6 +61,8 @@ interface HostRowProps {
 
 const HostRow: React.FC<HostRowProps> = ({ form, index, statusByHost, loadingByHost, errorByHost, requestingHost, onRemove, onShowCertificate, onRefresh, onRequestCertificate }) => {
   const binding = useWatch({ control: form.control, name: `hostBindings.${index}` }) as Partial<WebsiteHost> | undefined;
+  const dirtyHost = (form.formState.dirtyFields?.hostBindings as Array<Record<string, unknown>> | undefined)?.[index];
+  const hasUnsavedCertChanges = Boolean(dirtyHost?.hostname || dirtyHost?.certificateMode);
   const hostname = binding?.hostname;
   const key = hostname ? hostKey(hostname) : '';
   const status = key ? statusByHost[key] : undefined;
@@ -98,7 +100,20 @@ const HostRow: React.FC<HostRowProps> = ({ form, index, statusByHost, loadingByH
                 {certificateStatusTag(status, !!hostname && !!loadingByHost[key])}
                 <Button type="button" size="sm" variant="outline" disabled={!cert?.exists} onClick={() => cert?.exists && onShowCertificate(cert)}>证书详情</Button>
                 {acmeStatusTag(status)}
-                <Button type="button" size="sm" variant="outline" disabled={!hostname || binding?.certificateMode !== 'request'} loading={requestingHost === hostname} onClick={() => hostname && onRequestCertificate(hostname)}>立即申请证书</Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!hostname || binding?.certificateMode !== 'request' || hasUnsavedCertChanges}
+                  title={hasUnsavedCertChanges ? '请先保存站点配置后再申请证书' : undefined}
+                  loading={requestingHost === hostname}
+                  onClick={() => hostname && onRequestCertificate(hostname)}
+                >
+                  立即申请证书
+                </Button>
+                {hasUnsavedCertChanges && binding?.certificateMode === 'request' ? (
+                  <span className="text-xs text-warning">请先保存站点后再申请证书</span>
+                ) : null}
                 {order?.exists ? <Link className="text-sm text-primary hover:underline" to={acmeOrdersPath(hostname ?? '')} target="_blank" rel="noreferrer">查看 ACME 订单</Link> : null}
                 {errorByHost[key] ? <Button type="button" size="sm" variant="link" onClick={() => hostname && onRefresh(hostname)}>重试</Button> : null}
               </div>

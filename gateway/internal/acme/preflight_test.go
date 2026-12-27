@@ -83,3 +83,60 @@ func (challengeMismatchTransport) RoundTrip(r *http.Request) (*http.Response, er
 	}
 	return preflightEchoTransport{}.RoundTrip(r)
 }
+
+func TestDiagnoseDomainPassesWithValidEmailAndHTTP01(t *testing.T) {
+	provider := KeyValueProvider{BaseURL: "http://provider.invalid", SetPath: "/api/key_value/set", GetPath: "/api/key_value/get", Client: &http.Client{Transport: preflightEchoTransport{}}}
+	report := DiagnoseDomain(
+		context.Background(),
+		"app.example.test",
+		"ops@mydomain.com",
+		"https://acme-v02.api.letsencrypt.org/directory",
+		provider,
+		[]IPResolver{fixedResolver{ips: []net.IP{net.ParseIP("192.0.2.1")}}},
+		&http.Client{Transport: preflightEchoTransport{}},
+	)
+	if !report.Ready {
+		t.Fatalf("expected Ready=true, got report: %+v", report)
+	}
+	if len(report.ResolvedIPs) != 1 || report.ResolvedIPs[0] != "192.0.2.1" {
+		t.Fatalf("unexpected resolvedIPs: %+v", report.ResolvedIPs)
+	}
+	if len(report.Checks) != 5 {
+		t.Fatalf("expected 5 checks, got %d", len(report.Checks))
+	}
+}
+
+func TestDiagnoseDomainFlagsPlaceholderEmail(t *testing.T) {
+	provider := KeyValueProvider{BaseURL: "http://provider.invalid", SetPath: "/api/key_value/set", GetPath: "/api/key_value/get", Client: &http.Client{Transport: preflightEchoTransport{}}}
+	report := DiagnoseDomain(
+		context.Background(),
+		"app.example.test",
+		"operator@example.com",
+		"https://acme-v02.api.letsencrypt.org/directory",
+		provider,
+		[]IPResolver{fixedResolver{ips: []net.IP{net.ParseIP("192.0.2.1")}}},
+		&http.Client{Transport: preflightEchoTransport{}},
+	)
+	if report.Ready {
+		t.Fatalf("expected Ready=false for placeholder email")
+	}
+	if report.ErrorClass != "invalid_email" {
+		t.Fatalf("expected ErrorClass=invalid_email, got %q", report.ErrorClass)
+	}
+}
+
+func TestDiagnoseDomainRejectsWildcardDomain(t *testing.T) {
+	provider := KeyValueProvider{BaseURL: "http://provider.invalid", SetPath: "/api/key_value/set", GetPath: "/api/key_value/get", Client: &http.Client{Transport: preflightEchoTransport{}}}
+	report := DiagnoseDomain(
+		context.Background(),
+		"*.example.test",
+		"ops@mydomain.com",
+		"https://acme-v02.api.letsencrypt.org/directory",
+		provider,
+		[]IPResolver{fixedResolver{ips: []net.IP{net.ParseIP("192.0.2.1")}}},
+		&http.Client{Transport: preflightEchoTransport{}},
+	)
+	if report.Ready || report.ErrorClass != "invalid_domain" {
+		t.Fatalf("expected invalid_domain failure, got %+v", report)
+	}
+}

@@ -30,8 +30,11 @@ export interface GatewayNodePage {
   paging: { pageIndex: number; pageSize: number; total: number };
 }
 
-export const searchGatewayNodes = (data: { pageIndex?: number; pageSize?: number; status?: string; keyword?: string } = {}): Promise<IApiRspEnvelop<GatewayNodePage>> =>
-  FetchJson({ url: "/api/gateway_node/search", method: "POST", data });
+export const searchGatewayNodes = (
+  data: { pageIndex?: number; pageSize?: number; status?: string; keyword?: string } = {},
+  options?: { ignoreGlobalError?: boolean; signal?: AbortSignal },
+): Promise<IApiRspEnvelop<GatewayNodePage>> =>
+  FetchJson({ url: "/api/gateway_node/search", method: "POST", data, ...options });
 
 export const deleteGatewayNode = (nodeId: string) =>
   FetchJson({ url: "/api/gateway_node/delete", method: "POST", data: { nodeId } });

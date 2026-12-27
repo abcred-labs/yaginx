@@ -88,9 +88,9 @@ var runtimeSpecDefs = []runtimeSpecDef{
 
 	// ACME
 	{key: "runtime.acme.email", path: []string{"acme", "email"}, group: "acme", valueType: "string"},
+	{key: "runtime.acme.directory_url", path: []string{"acme", "directoryURL"}, group: "acme", valueType: "string"},
 	{key: "runtime.acme.key_value_endpoint_url", path: []string{"acme", "keyValueEndpointURL"}, group: "acme", valueType: "string"},
 	{key: "runtime.acme.renew_before", path: []string{"acme", "renewBefore"}, group: "acme", valueType: "duration"},
-	{key: "runtime.acme.directory_url", path: []string{"acme", "directoryURL"}, group: "advanced", valueType: "string"},
 	{key: "runtime.acme.key_type", path: []string{"acme", "keyType"}, group: "advanced", valueType: "string"},
 	{key: "runtime.acme.challenge_type", path: []string{"acme", "challengeType"}, group: "advanced", valueType: "string"},
 	{key: "runtime.acme.order_mode", path: []string{"acme", "orderMode"}, group: "advanced", valueType: "string"},

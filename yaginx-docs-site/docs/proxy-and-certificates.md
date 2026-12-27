@@ -22,12 +22,38 @@ maintenance mode or access-control rules.
 
 ## ACME HTTP-01
 
-Configure the ACME email and directory, then request a certificate from the
-domain view. The challenge value is stored in PostgreSQL and served through
-the node-local key/value endpoint so that every approved node can answer the
-challenge. Keep the management listener reachable only from the configured
-administrative CIDRs; the public challenge path is handled by the business
-listener.
+Yaginx automates TLS certificates via **HTTP-01** for single public hostnames
+(DNS-01 and wildcard certificates such as `*.example.com` are not supported).
+
+### Setup steps
+
+1. Open **System → Runtime settings → Certificates** (`/systems/runtime?group=acme`).
+2. Replace the default placeholder `acme.email` (`operator@example.com`, which
+   Let's Encrypt rejects) with a real operations email address.
+3. Choose the ACME CA environment: **Let's Encrypt Production** for live
+   domains, **Let's Encrypt Staging** while validating a new setup, or a custom
+   ACME directory URL.
+4. Leave **Remote Challenge Endpoint** (`acme.keyValueEndpointURL`) **empty** in
+   both single-node and shared-PostgreSQL multi-node clusters. Challenge values
+   are stored in PostgreSQL and served through each node's local management
+   key/value endpoint so every online node answers the challenge.
+5. Save the group and trigger **Rolling restart nodes** so the ACME worker
+   reloads the updated email and directory URL.
+6. Point DNS (`A`/`AAAA`) to the gateway and ensure public **TCP port 80**
+   reaches `/.well-known/acme-challenge/` on the business listener.
+
+### Preflight verification
+
+Before requesting a certificate, open the certificate dialog from **Host
+Catalog** or the website host view and run **Preflight check**
+(`POST /api/web_domain/acme/preflight`). Preflight checks are non-mutating and
+do not create an ACME order or consume CA rate limits; they verify:
+
+- Global ACME email and CA directory readiness.
+- Hostname eligibility (non-empty, non-IP, non-wildcard).
+- Challenge key/value write and read round-trip.
+- System and public DNS (`1.1.1.1` / `8.8.8.8`) resolution.
+- HTTP-01 reachability on port `80` for every resolved IP.
 
 Use the staging directory and a disposable domain while testing. Certificate
 private keys, account keys and SMTP credentials must never be committed or

@@ -43,6 +43,34 @@ func (t acmeTrigger) RequestNow(ctx context.Context, domainName string, force bo
 	return webdomain.ACMERequestResult{Status: result.Status, Message: result.Message}, nil
 }
 
+func (t acmeTrigger) Preflight(ctx context.Context, domainName string) (webdomain.ACMEPreflightResult, error) {
+	worker := t.worker()
+	if worker == nil {
+		return webdomain.ACMEPreflightResult{}, fmt.Errorf("ACME worker is not ready")
+	}
+	report := worker.Diagnose(ctx, domainName)
+	checks := make([]webdomain.ACMEPreflightCheck, 0, len(report.Checks))
+	for _, check := range report.Checks {
+		checks = append(checks, webdomain.ACMEPreflightCheck{
+			Name:    check.Name,
+			Status:  check.Status,
+			Message: check.Message,
+			Details: check.Details,
+		})
+	}
+	return webdomain.ACMEPreflightResult{
+		Hostname:     report.Hostname,
+		Ready:        report.Ready,
+		ErrorClass:   report.ErrorClass,
+		Summary:      report.Summary,
+		Email:        report.Email,
+		DirectoryURL: report.DirectoryURL,
+		ResolvedIPs:  report.ResolvedIPs,
+		Checks:       checks,
+		CheckedAt:    report.CheckedAt,
+	}, nil
+}
+
 func (t acmeTrigger) Status(ctx context.Context, domainName string) (webdomain.ACMEStatusResult, error) {
 	status, err := t.store.GetACMEDomainStatus(ctx, domainName)
 	if err != nil {
