@@ -89,19 +89,37 @@ func (c ConfigEvents) Run(ctx context.Context) {
 	})
 }
 
+// AccountSessionPruner prunes expired or revoked refresh sessions.
+type AccountSessionPruner interface {
+	PruneExpiredAccountSessions(context.Context, time.Time) error
+}
+
+// AdvisoryLocker optionally coordinates multi-node retention tasks.
+type AdvisoryLocker interface {
+	TryWithAdvisoryLock(context.Context, int64, func(context.Context) error) (bool, error)
+}
+
 // AccountSessions prunes refresh sessions that can no longer authenticate
 // anything: past either deadline, or revoked long enough ago that a
 // near-simultaneous reuse attempt no longer needs a row to reject against.
 type AccountSessions struct {
-	Store  *repository.Postgres
+	Store  AccountSessionPruner
 	Logger *slog.Logger
 }
 
 func (a AccountSessions) Run(ctx context.Context) {
 	runDaily(ctx, func() {
-		_, err := a.Store.TryWithAdvisoryLock(ctx, repository.RetentionAccountSessionsLockKey, func(ctx context.Context) error {
-			return a.Store.PruneExpiredAccountSessions(ctx, time.Now().UTC())
-		})
+		if a.Store == nil {
+			return
+		}
+		var err error
+		if locker, ok := a.Store.(AdvisoryLocker); ok {
+			_, err = locker.TryWithAdvisoryLock(ctx, repository.RetentionAccountSessionsLockKey, func(ctx context.Context) error {
+				return a.Store.PruneExpiredAccountSessions(ctx, time.Now().UTC())
+			})
+		} else {
+			err = a.Store.PruneExpiredAccountSessions(ctx, time.Now().UTC())
+		}
 		if err != nil && ctx.Err() == nil {
 			a.Logger.Error("prune expired account sessions", "error", err)
 		}

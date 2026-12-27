@@ -5,10 +5,16 @@ import List from './List';
 import { Create } from './Create';
 import { Edit } from './Edit';
 import WebsiteAnalytics from '@/pages/ResourceViews/WebsiteAnalytics';
+import { FeatureGate } from '@/components/FeatureGate';
+import { useCapabilities } from '@/hooks/useCapabilities';
 
 const WebsiteDetailRedirect: React.FC = () => {
   const { id = '' } = useParams();
-  return <Navigate to={`/website/${encodeURIComponent(id)}/analytics`} replace />;
+  const { hasFeature } = useCapabilities();
+  const target = hasFeature('analytics')
+    ? `/website/${encodeURIComponent(id)}/analytics`
+    : `/website/${encodeURIComponent(id)}`;
+  return <Navigate to={target} replace />;
 };
 
 const WebsiteUpstreamsRedirect: React.FC = () => {
@@ -23,7 +29,14 @@ const WebsiteIndex: React.FC = () => {
         <Route path="list" element={<List />} />
         <Route path="create" element={<Create />} />
         <Route path="view/:id" element={<WebsiteDetailRedirect />} />
-        <Route path=":id/analytics" element={<WebsiteAnalytics />} />
+        <Route
+          path=":id/analytics"
+          element={(
+            <FeatureGate feature="analytics" title="站点流量分析">
+              <WebsiteAnalytics />
+            </FeatureGate>
+          )}
+        />
         <Route path=":id" element={<Edit />} />
         <Route path=":id/hosts" element={<Edit section="hosts" />} />
         <Route path=":id/upstreams" element={<WebsiteUpstreamsRedirect />} />

@@ -26,27 +26,35 @@ import (
 	"yaginx-gateway/internal/management/website"
 )
 
-// Store is the whole management repository, expressed as the union of the
-// per-domain interfaces. A repository satisfies it by satisfying each slice,
-// and a test can satisfy one slice at a time.
+// Store is the core management repository required by every storage mode
+// (both PostgreSQL Full Mode and SQLite Lite Mode). Optional multi-node,
+// request-history, telemetry-analytics, and PostgreSQL-diagnostics slices are
+// discovered automatically via interface assertion or supplied on Options.
 type Store interface {
 	account.Store
 	website.Store
 	webdomain.Store
 	settings.Store
 	credentials.Store
-	nodes.Store
 	ipblacklist.Store
-	history.Store
-	diagnostics.Store
-	analytics.Store
 }
 
 type Options struct {
 	Store Store
+	// Optional feature slices. When nil, New attempts to assert them from Store;
+	// if still absent, the corresponding routes return 501 FEATURE_REQUIRES_POSTGRES.
+	Nodes               nodes.Store
+	History             history.Store
+	Analytics           analytics.Store
+	Catalog             analytics.CatalogStore
+	DiagnosticsOverview diagnostics.OverviewStore
+	DiagnosticsDatabase diagnostics.DatabaseStore
 	// SystemErrors is optional. A deployment whose repository does not record
 	// system errors answers the search operation with 501.
 	SystemErrors systemerrors.Store
+	// Capabilities overrides the derived storage/feature capabilities reported
+	// by GET /api/system/capabilities.
+	Capabilities *management.SystemCapabilities
 	Keys         auth.Keys
 	KeysSource   func() auth.Keys
 	BodyMax      int64
@@ -78,6 +86,33 @@ func New(options Options) http.Handler {
 		return options.Keys
 	}
 
+	nodesStore := options.Nodes
+	if nodesStore == nil {
+		nodesStore, _ = options.Store.(nodes.Store)
+	}
+	historyStore := options.History
+	if historyStore == nil {
+		historyStore, _ = options.Store.(history.Store)
+	}
+	analyticsStore := options.Analytics
+	if analyticsStore == nil {
+		analyticsStore, _ = options.Store.(analytics.Store)
+	}
+	catalogStore := options.Catalog
+	if catalogStore == nil {
+		catalogStore, _ = options.Store.(analytics.CatalogStore)
+	}
+	diagnosticsOverview := options.DiagnosticsOverview
+	if diagnosticsOverview == nil {
+		diagnosticsOverview, _ = options.Store.(diagnostics.OverviewStore)
+	}
+	diagnosticsDatabase := options.DiagnosticsDatabase
+	if diagnosticsDatabase == nil {
+		diagnosticsDatabase, _ = options.Store.(diagnostics.DatabaseStore)
+	}
+
+	capabilities := resolveCapabilities(options, nodesStore, historyStore, analyticsStore, diagnosticsDatabase)
+
 	accounts := account.Handler{
 		Store: options.Store, Keys: keys, BodyMax: options.BodyMax,
 		IdleTimeout: options.SessionIdleTimeout, AbsoluteTimeout: options.SessionAbsoluteTimeout,
@@ -87,13 +122,19 @@ func New(options Options) http.Handler {
 	domains := webdomain.Handler{Store: options.Store, ACME: options.ACME, BodyMax: options.BodyMax}
 	systemSettings := settings.Handler{Store: options.Store, BodyMax: options.BodyMax}
 	apiCredentials := credentials.Handler{Store: options.Store, BodyMax: options.BodyMax}
-	fleet := nodes.Handler{Store: options.Store, BodyMax: options.BodyMax}
+	fleet := nodes.Handler{Store: nodesStore, BodyMax: options.BodyMax}
 	blacklist := ipblacklist.Handler{Store: options.Store, BodyMax: options.BodyMax}
-	requests := history.Handler{Store: options.Store, BodyMax: options.BodyMax}
+	requests := history.Handler{Store: historyStore, BodyMax: options.BodyMax}
 	errorJournal := systemerrors.Handler{Store: options.SystemErrors, BodyMax: options.BodyMax}
-	infra := diagnostics.Handler{Store: options.Store, Observe: options.ObserveManagementRequest, Runtime: options.RuntimeSnapshot}
+	infra := diagnostics.Handler{
+		OverviewStore: diagnosticsOverview,
+		DatabaseStore: diagnosticsDatabase,
+		Observe:       options.ObserveManagementRequest,
+		Runtime:       options.RuntimeSnapshot,
+	}
 	traffic := analytics.Handler{
-		Store:               options.Store,
+		Store:               analyticsStore,
+		CatalogStore:        catalogStore,
 		BodyMax:             options.BodyMax,
 		ActiveProxyRequests: options.ActiveProxyRequests,
 		Observe:             options.ObserveManagementRequest,
@@ -108,6 +149,9 @@ func New(options Options) http.Handler {
 		fleet.PublicRoutes(r)
 		r.Group(func(r chi.Router) {
 			r.Use(management.RequireBearerSource(keys))
+			r.Get("/system/capabilities", func(w http.ResponseWriter, _ *http.Request) {
+				management.OK(w, capabilities)
+			})
 			accounts.AuthenticatedRoutes(r)
 			websites.Routes(r)
 			domains.Routes(r)
@@ -131,4 +175,23 @@ func New(options Options) http.Handler {
 		})
 	})
 	return r
+}
+
+func resolveCapabilities(
+	options Options,
+	nodesStore nodes.Store,
+	historyStore history.Store,
+	analyticsStore analytics.Store,
+	diagnosticsDatabase diagnostics.DatabaseStore,
+) management.SystemCapabilities {
+	if options.Capabilities != nil {
+		return *options.Capabilities
+	}
+	caps := management.DefaultPostgresCapabilities()
+	caps.Features.MultiNode = nodesStore != nil
+	caps.Features.RequestHistory = historyStore != nil
+	caps.Features.Analytics = analyticsStore != nil
+	caps.Features.DatabaseDiagnostics = diagnosticsDatabase != nil
+	caps.Features.SystemErrors = options.SystemErrors != nil
+	return caps
 }

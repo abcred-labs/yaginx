@@ -1,3 +1,5 @@
+import type { SystemCapabilities } from "@/api/capabilities";
+
 export interface IMenuLink {
   path: string;
   title: string;
@@ -72,3 +74,31 @@ export const menus: IMenuLink[] = [
     ],
   },
 ];
+
+export function filterMenusByCapabilities(items: IMenuLink[], capabilities: SystemCapabilities): IMenuLink[] {
+  const { features, storageDriver } = capabilities;
+  const isPathAllowed = (path: string): boolean => {
+    if (path === "/monitor/traffic/request-trend") return features.analytics;
+    if (path === "/monitor/requestHistory/list") return features.requestHistory;
+    if (path === "/systems/nodes") return features.multiNode;
+    return true;
+  };
+  const labelFor = (item: IMenuLink): string => {
+    if (item.path === "/systems/database" && storageDriver === "sqlite") {
+      return "存储与升级";
+    }
+    return item.title;
+  };
+  return items
+    .map((section) => {
+      if (section.children?.length) {
+        const nextChildren = section.children
+          .filter((child) => isPathAllowed(child.path))
+          .map((child) => ({ ...child, title: labelFor(child) }));
+        if (nextChildren.length === 0) return null;
+        return { ...section, children: nextChildren };
+      }
+      return isPathAllowed(section.path) ? { ...section, title: labelFor(section) } : null;
+    })
+    .filter((section): section is IMenuLink => section !== null);
+}

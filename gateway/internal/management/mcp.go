@@ -68,8 +68,16 @@ func MCPHandler(store MCPStore, validate APITokenValidator) http.Handler {
 		case "initialize":
 			writeMCP(w, call.ID, map[string]any{"protocolVersion": "2025-03-26", "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]string{"name": "yaginx", "version": "1"}}, nil)
 		case "tools/list":
+			if store == nil {
+				writeMCP(w, call.ID, map[string]any{"tools": []any{}}, nil)
+				return
+			}
 			writeMCP(w, call.ID, map[string]any{"tools": []any{map[string]any{"name": "diagnose_request", "description": "Diagnose a stored Yaginx proxy request and related system errors.", "inputSchema": map[string]any{"type": "object"}}}}, nil)
 		case "tools/call":
+			if store == nil {
+				writeMCP(w, call.ID, nil, map[string]any{"code": -32602, "message": "unknown tool"})
+				return
+			}
 			handleDiagnoseMCP(w, call.ID, call.Params, store)
 		default:
 			writeMCP(w, call.ID, nil, map[string]any{"code": -32601, "message": "method not found"})

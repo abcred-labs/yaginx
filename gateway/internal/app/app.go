@@ -10,9 +10,12 @@ const usage = `Usage: yaginx <command> [options]
 
 Commands:
   serve                 Start management and four business listeners.
-  database init         Initialize an empty PostgreSQL database with the v2 schema.
+  database init         Initialize an empty PostgreSQL or SQLite database with the v2 schema.
   database migrate      Upgrade an existing v2 schema.
   database status       Report uninitialized, current-v2, current-v2-with-pending-migrations, or unsupported.
+  database export       Export SQLite Lite Mode control-plane state to a 0600 portable bundle.
+  database import       Import a portable control-plane bundle into an empty PostgreSQL database.
+  database migrate-to-postgres  Losslessly migrate a SQLite Lite Mode instance to PostgreSQL.
   report backfill       Materialize daily reports for an inclusive UTC date range.
   report reset          Clear traffic statistics after Go-only writer confirmation.
   upgrade               Check, install, schedule, verify, or roll back releases.

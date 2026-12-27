@@ -10,6 +10,8 @@ import { CapabilityBar } from "./CapabilityBar";
 import { MetricGrid } from "./MetricGrid";
 import { TopSqlPanel } from "./TopSqlPanel";
 import { formatCount, formatRate } from "./topSql";
+import { useCapabilities } from "@/hooks/useCapabilities";
+import { SectionCard } from "@/ui/workbench";
 
 const refreshIntervalMs = 15_000;
 const deadTupleWarnRatio = 0.2;
@@ -93,7 +95,39 @@ const tableColumns: ColumnDef<TableRow, unknown>[] = [
   }
 ];
 
-const DatabasePerformance: React.FC = () => {
+const LiteStorageAndUpgradePage: React.FC = () => (
+  <WorkbenchPage
+    eyebrow="SYSTEM / STORAGE"
+    title="存储与升级（SQLite 轻量模式）"
+    description="当前实例运行在单机 SQLite 轻量模式（WAL），可随时一键无损迁移至 PostgreSQL 完整模式。"
+    extra={<Badge variant="warning">SQLite Lite Mode</Badge>}
+  >
+    <div className="space-y-4">
+      <SectionCard title="在线安全备份（WAL 模式）" description="WAL 模式下切勿直接 cp 主库文件，请使用 SQLite 在线备份命令。">
+        <div className="rounded-md border border-border bg-muted/40 p-3 font-mono text-xs space-y-1">
+          <div>sqlite3 /var/lib/yaginx/yaginx.db &quot;VACUUM INTO &apos;/tmp/yaginx-backup.db&apos;;&quot;</div>
+          <div># 或使用官方控制面导出命令（自动以 0600 权限写出）：</div>
+          <div>sudo yaginx database export --config /etc/yaginx/config.json --output yaginx-state.json</div>
+        </div>
+      </SectionCard>
+      <SectionCard
+        title="无损升级到 PostgreSQL 完整模式"
+        description="完整保留站点、域名、已签发证书与私钥、ACME 账户、账号会话、API 凭证、IP 黑名单与运行设置；自动备份原配置，支持 10 秒回滚。"
+      >
+        <div className="rounded-md border border-border bg-muted/40 p-3 font-mono text-xs space-y-1">
+          <div># 1. 在线预演检查（只读）</div>
+          <div>sudo yaginx database migrate-to-postgres --config /etc/yaginx/config.json --target-dsn &quot;postgres://yaginx:&lt;password&gt;@127.0.0.1:5432/yaginx?sslmode=disable&quot; --dry-run</div>
+          <div className="pt-2"># 2. 停服正式迁移并自动切换配置</div>
+          <div>sudo systemctl stop yaginx</div>
+          <div>sudo yaginx database migrate-to-postgres --config /etc/yaginx/config.json --target-dsn &quot;postgres://yaginx:&lt;password&gt;@127.0.0.1:5432/yaginx?sslmode=disable&quot; --switch-config</div>
+          <div>sudo systemctl start yaginx</div>
+        </div>
+      </SectionCard>
+    </div>
+  </WorkbenchPage>
+);
+
+const DatabasePerformanceContent: React.FC = () => {
   const [snapshot, setSnapshot] = useState<IDatabasePerformance>();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -270,4 +304,10 @@ const DatabasePerformance: React.FC = () => {
   );
 };
 
-export default DatabasePerformance;
+export default function DatabasePerformance() {
+  const { hasFeature } = useCapabilities();
+  if (!hasFeature("databaseDiagnostics")) {
+    return <LiteStorageAndUpgradePage />;
+  }
+  return <DatabasePerformanceContent />;
+}

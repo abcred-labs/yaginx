@@ -77,6 +77,7 @@ Yaginx 是一个用 Go 编写的 HTTP/HTTPS 网关，提供 React 管理控制�
 - [安装指南](docs/installation-guide.md)
 - [安装与运维运行手册](docs/go-version-new-install-runbook.md)
 - [迁移契约](docs/migrations.md)
+- [SQLite 轻量模式与 PostgreSQL 无损迁移指南](docs/lite-to-postgres-migration.md)
 - [公开迁移运行手册](docs/public-migration-runbook.md)
 - [PostgreSQL 运维规范](docs/postgresql-operations-standard.md)
 - [发布就绪与支持矩阵](docs/release-readiness.md)

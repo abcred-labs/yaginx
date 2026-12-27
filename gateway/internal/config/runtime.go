@@ -20,8 +20,13 @@ import (
 	jsonschema "github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-const runtimeSchemaID = "https://yaginx.local/contracts/runtime-config.schema.json"
-const DefaultRuntimePath = "/etc/yaginx/config.json"
+const (
+	runtimeSchemaID       = "https://yaginx.local/contracts/runtime-config.schema.json"
+	DefaultRuntimePath    = "/etc/yaginx/config.json"
+	StorageDriverPostgres = "postgres"
+	StorageDriverSQLite   = "sqlite"
+	DefaultSQLitePath     = "/var/lib/yaginx/yaginx.db"
+)
 
 // runtimeConfigSchema is a release artifact copied byte-for-byte from the
 // planning contract. Keeping it embedded means validation remains available
@@ -97,6 +102,31 @@ func NewRuntimeValues(databaseDSN string) (map[string]any, error) {
 	return values, nil
 }
 
+// NewSQLiteRuntimeValues creates a complete validated runtime document for
+// Lite Mode (SQLite).
+func NewSQLiteRuntimeValues(sqlitePath string) (map[string]any, error) {
+	sqlitePath = strings.TrimSpace(sqlitePath)
+	if sqlitePath == "" {
+		sqlitePath = DefaultSQLitePath
+	}
+	values := map[string]any{
+		"configVersion": float64(1),
+		"storage": map[string]any{
+			"driver":     StorageDriverSQLite,
+			"sqlitePath": sqlitePath,
+		},
+	}
+	if err := applyRuntimeDefaults(values); err != nil {
+		return nil, err
+	}
+	section(values, "ports")["bindAddress"] = "127.0.0.1"
+	section(values, "listeners.http3")["enabled"] = false
+	if err := validateRuntime(values); err != nil {
+		return nil, err
+	}
+	return values, nil
+}
+
 // RuntimeValuesForSetup preserves an existing JSON document when possible,
 // changing only the database DSN. Invalid or absent documents fall back to
 // the safe first-boot defaults above.
@@ -161,6 +191,21 @@ func SaveRuntime(path string, values map[string]any) error {
 	return nil
 }
 func (r RuntimeDocument) DatabaseDSN() string { return getString(r.Values, "database", "dsn") }
+func (r RuntimeDocument) StorageDriver() string {
+	driver := strings.ToLower(strings.TrimSpace(getString(r.Values, "storage", "driver")))
+	if driver == StorageDriverSQLite {
+		return StorageDriverSQLite
+	}
+	return StorageDriverPostgres
+}
+func (r RuntimeDocument) IsSQLite() bool { return r.StorageDriver() == StorageDriverSQLite }
+func (r RuntimeDocument) SQLitePath() string {
+	path := strings.TrimSpace(getString(r.Values, "storage", "sqlitePath"))
+	if path == "" {
+		return DefaultSQLitePath
+	}
+	return path
+}
 func (r RuntimeDocument) ListenerAddress(name string) (string, error) {
 	return r.PortAddress(name)
 }
@@ -276,6 +321,15 @@ func (r RuntimeDocument) Strings(sectionName, key string) []string {
 	}
 	return out
 }
+func isSQLiteValues(v map[string]any) bool {
+	storage, ok := v["storage"].(map[string]any)
+	if !ok {
+		return false
+	}
+	driver, _ := storage["driver"].(string)
+	return strings.EqualFold(strings.TrimSpace(driver), StorageDriverSQLite)
+}
+
 func applyRuntimeDefaults(v map[string]any) error {
 	if v == nil {
 		return fmt.Errorf("runtime configuration must be an object")
@@ -283,8 +337,7 @@ func applyRuntimeDefaults(v map[string]any) error {
 	if _, ok := v["configVersion"]; !ok {
 		v["configVersion"] = float64(1)
 	}
-	merge(v, map[string]any{
-		"database":           map[string]any{"minimumServerMajor": float64(15), "maxConnections": float64(8), "minConnections": float64(1), "connectTimeout": "10s", "statementTimeout": "15s", "healthQueryTimeout": "2s", "maxConnectionLifetime": "30m", "maxConnectionIdleTime": "5m"},
+	defaults := map[string]any{
 		"security":           map[string]any{"jwtIssuer": "Yaginx Proxy Server", "jwtAudience": "Yaingx Clients", "sessionSeconds": float64(600), "clockSkewSeconds": float64(30), "idleTimeoutSeconds": float64(7200), "absoluteSeconds": float64(43200), "rememberIdleSeconds": float64(1209600), "rememberAbsoluteSeconds": float64(2592000)},
 		"node":               map[string]any{"identityFile": "/var/lib/yaginx/node/identity.json", "snapshotFile": "/var/lib/yaginx/runtime/snapshot.bin", "heartbeatInterval": "15s", "heartbeatStaleAfter": "45s", "shutdownGracePeriod": "30s", "drainTimeout": "5m"},
 		"ports":              map[string]any{"bindAddress": "0.0.0.0", "http": float64(8080), "proxyHttp": float64(9080), "https": float64(8443), "proxyHttps": float64(9443), "management": float64(9090)},
@@ -298,7 +351,13 @@ func applyRuntimeDefaults(v map[string]any) error {
 		"trafficAggregation": map[string]any{"enabled": true, "flushInterval": "15s", "queueCapacity": float64(10000), "maxQueueBytes": float64(8 << 20), "batchSize": float64(500), "enableUAParsing": false, "uaCacheSize": float64(2000), "retentionDays": float64(90), "updateCurrentPeriod": true, "recordUnknownHosts": false, "excludedPathPrefixes": []any{}},
 		"requestHistory":     map[string]any{"enabled": true, "recordMode": "ErrorsOnly", "successSamplingRate": float64(0), "retentionHours": float64(168), "bodyCaptureMaxBytes": float64(8192), "maxHeaderBytes": float64(8192), "queueCapacity": float64(5000), "maxQueueBytes": float64(16 << 20), "fullQueueBehavior": "DropWrite", "flushInterval": "5s", "batchSize": float64(250), "maxFlushRetryCount": float64(1), "retentionDeleteBatchSize": float64(5000), "enableUAParsing": true, "uaCacheSize": float64(10000), "excludedPathPrefixes": []any{}, "bodyCaptureContentTypes": []any{"text/", "application/json", "application/xml", "+json", "+xml"}},
 		"resourceReports":    map[string]any{"enabled": true, "minutelyDelay": "10s", "hourlyDelay": "1m", "dailyDelay": "5m", "minutelyReconciliationLookback": "10m", "reconciliationLookback": "48h", "materializationStatementTimeout": "2m", "contributionRetention": "168h", "monitorInfoRetention": "48h", "reportRetentionDays": float64(365), "minutelyRetentionDays": float64(30), "hourlyRetentionDays": float64(365), "dailyRetentionDays": float64(730), "leaderLockNamespace": "yaginx:resource-report"}, "observability": map[string]any{"logLevel": "info", "logFormat": "json", "metricsPath": "/metrics", "livePath": "/health/live", "readyPath": "/health/ready", "otlp": map[string]any{"enabled": false, "endpoint": "", "protocol": "grpc", "insecure": false, "sampleRatio": float64(0.01), "exportTimeout": "5s"}}, "upgrade": map[string]any{"manifestURL": "https://github.com/abcred-labs/yaginx/releases/latest/download/latest-release.json", "mirror": "", "component": "yaginx", "packageName": "yaginx", "stateDirectory": "/var/lib/yaginx/upgrade", "lockFile": "/run/yaginx/upgrade.lock", "downloadTimeout": "30m", "readinessTimeout": "90s", "supportedOS": "linux", "supportedArchitectures": []any{"amd64"}},
-	})
+	}
+	if isSQLiteValues(v) {
+		defaults["storage"] = map[string]any{"driver": StorageDriverSQLite, "sqlitePath": DefaultSQLitePath}
+	} else {
+		defaults["database"] = map[string]any{"minimumServerMajor": float64(15), "maxConnections": float64(8), "minConnections": float64(1), "connectTimeout": "10s", "statementTimeout": "15s", "healthQueryTimeout": "2s", "maxConnectionLifetime": "30m", "maxConnectionIdleTime": "5m"}
+	}
+	merge(v, defaults)
 	if admin := section(v, "admin"); admin["basePath"] == "/yaginx_console/" {
 		admin["basePath"] = "/"
 	}
@@ -388,6 +447,9 @@ func applyRuntimeEnvironment(v map[string]any) error {
 			section(v, e.section)[e.field] = x
 		}
 	}
+	if x := strings.TrimSpace(os.Getenv("YAGINX_SQLITE_PATH")); x != "" && isSQLiteValues(v) {
+		section(v, "storage")["sqlitePath"] = x
+	}
 	for _, e := range []struct{ key, field string }{{"YAGINX_HTTP_PORT", "http"}, {"YAGINX_PROXY_HTTP_PORT", "proxyHttp"}, {"YAGINX_HTTPS_PORT", "https"}, {"YAGINX_PROXY_HTTPS_PORT", "proxyHttps"}, {"YAGINX_MANAGEMENT_PORT", "management"}} {
 		if x := os.Getenv(e.key); x != "" {
 			p, err := strconv.Atoi(x)
@@ -442,7 +504,7 @@ func validateRuntime(v map[string]any) error {
 	if err := schema.Validate(schemaValidationValue(v)); err != nil {
 		return fmt.Errorf("runtime configuration does not match contract: %w", err)
 	}
-	allowed := map[string]bool{"configVersion": true, "database": true, "security": true, "node": true, "ports": true, "management": true, "listeners": true, "admin": true, "proxy": true, "ipLookup": true, "configSync": true, "acme": true, "trafficAggregation": true, "requestHistory": true, "resourceReports": true, "observability": true, "upgrade": true}
+	allowed := map[string]bool{"configVersion": true, "storage": true, "database": true, "security": true, "node": true, "ports": true, "management": true, "listeners": true, "admin": true, "proxy": true, "ipLookup": true, "configSync": true, "acme": true, "trafficAggregation": true, "requestHistory": true, "resourceReports": true, "observability": true, "upgrade": true}
 	for key := range v {
 		if !allowed[key] {
 			return fmt.Errorf("unknown runtime configuration property %q", key)
@@ -450,6 +512,14 @@ func validateRuntime(v map[string]any) error {
 	}
 	if n, ok := v["configVersion"].(float64); !ok || n != 1 {
 		return fmt.Errorf("configVersion must be 1")
+	}
+	if isSQLiteValues(v) {
+		sqlitePath := getString(v, "storage", "sqlitePath")
+		if !filepath.IsAbs(sqlitePath) && !strings.HasPrefix(sqlitePath, "/") {
+			return fmt.Errorf("storage.sqlitePath must be absolute")
+		}
+	} else if strings.TrimSpace(getString(v, "database", "dsn")) == "" {
+		return fmt.Errorf("database.dsn is required when storage.driver is postgres")
 	}
 	ports := map[float64]bool{}
 	for _, name := range []string{"http", "proxyHttp", "https", "proxyHttps", "management"} {

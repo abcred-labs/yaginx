@@ -51,7 +51,7 @@ func TestRemovedDatabaseCommandsAreNotExposed(t *testing.T) {
 		}
 	}
 	var stdout, stderr bytes.Buffer
-	if code := Run(context.Background(), []string{"database"}, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "database <init|migrate|status>") {
+	if code := Run(context.Background(), []string{"database"}, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "database <init|migrate|status|export|import|migrate-to-postgres>") {
 		t.Fatalf("database usage code=%d stderr=%q", code, stderr.String())
 	}
 	configPath := filepath.Join(t.TempDir(), "config.json")

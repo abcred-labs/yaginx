@@ -500,3 +500,74 @@ func TestRuntimeValidatesProxyRealIPConfiguration(t *testing.T) {
 		t.Fatal("validateRuntime accepted invalid proxy.realIP.header")
 	}
 }
+
+func TestRuntimeSQLiteModeAndBootstrapRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	sqlitePath := filepath.Join(t.TempDir(), "yaginx.db")
+	raw := `{"configVersion":1,"storage":{"driver":"sqlite","sqlitePath":` + mustJSONString(t, sqlitePath) + `}}`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadRuntime(path)
+	if err != nil {
+		t.Fatalf("LoadRuntime sqlite: %v", err)
+	}
+	if !loaded.IsSQLite() || loaded.StorageDriver() != StorageDriverSQLite {
+		t.Fatalf("StorageDriver=%q IsSQLite=%v", loaded.StorageDriver(), loaded.IsSQLite())
+	}
+	if loaded.SQLitePath() != sqlitePath {
+		t.Fatalf("SQLitePath=%q want=%q", loaded.SQLitePath(), sqlitePath)
+	}
+	if err := MigrateFileToBootstrap(path, loaded.Values); err != nil {
+		t.Fatalf("MigrateFileToBootstrap sqlite: %v", err)
+	}
+	reloaded, err := LoadRuntime(path)
+	if err != nil {
+		t.Fatalf("reload after MigrateFileToBootstrap: %v", err)
+	}
+	if !reloaded.IsSQLite() || reloaded.SQLitePath() != sqlitePath {
+		t.Fatalf("reloaded driver=%q path=%q", reloaded.StorageDriver(), reloaded.SQLitePath())
+	}
+	if _, hasDatabase := reloaded.Values["database"]; hasDatabase {
+		t.Fatalf("sqlite runtime unexpectedly materialized database section: %#v", reloaded.Values["database"])
+	}
+}
+
+func TestRuntimeSQLiteDefaultsAndRejectsRelativePath(t *testing.T) {
+	values, err := NewSQLiteRuntimeValues("")
+	if err != nil {
+		t.Fatalf("NewSQLiteRuntimeValues: %v", err)
+	}
+	doc := RuntimeDocument{Values: values}
+	if !doc.IsSQLite() || doc.SQLitePath() != DefaultSQLitePath {
+		t.Fatalf("default sqlite doc=%q %q", doc.StorageDriver(), doc.SQLitePath())
+	}
+	if _, err := NewSQLiteRuntimeValues("relative/yaginx.db"); err == nil {
+		t.Fatal("accepted relative sqlitePath")
+	}
+}
+
+func TestRuntimePostgresStillRequiresDSN(t *testing.T) {
+	for _, raw := range []string{
+		`{"configVersion":1}`,
+		`{"configVersion":1,"storage":{"driver":"postgres"}}`,
+		`{"configVersion":1,"storage":{"driver":"unknown"}}`,
+	} {
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadRuntime(path); err == nil {
+			t.Fatalf("accepted invalid config %s", raw)
+		}
+	}
+}
+
+func mustJSONString(t *testing.T, value string) string {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}

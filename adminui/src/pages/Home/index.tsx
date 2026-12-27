@@ -6,6 +6,8 @@ import { useNavigate } from "react-router-dom";
 import { WorkbenchPage } from "@/ui/workbench";
 import { MonDateTimeRange, MonSegmented, eyebrowClass, type MonDayjsRange, type MonRangePreset } from "@/ui/monParts";
 import { AnalyticsDashboard } from "./AnalyticsDashboard";
+import { LiteOverview } from "./LiteOverview";
+import { useCapabilities } from "@/hooks/useCapabilities";
 import {
   AutoRefreshInterval,
   RefreshMode,
@@ -24,6 +26,7 @@ const windowOptions = [
 ];
 
 const Home: React.FC = () => {
+  const { isLiteMode } = useCapabilities();
   const navigate = useNavigate();
   const [range, setRange] = useState(60 * 60);
   const [customRange, setCustomRange] = useState<MonDayjsRange | null>(null);
@@ -75,6 +78,10 @@ const Home: React.FC = () => {
   const activeWindowLabel = customWindow && customRange?.[0] && customRange[1]
     ? `${customRange[0].format("MM-DD HH:mm")} ~ ${customRange[1].format("MM-DD HH:mm")}`
     : windowOptions.find((item) => item.value === range)?.label;
+
+  if (isLiteMode) {
+    return <LiteOverview />;
+  }
 
   return (
     <WorkbenchPage

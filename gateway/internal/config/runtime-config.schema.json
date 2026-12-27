@@ -11,6 +11,9 @@
       "const": 1,
       "default": 1
     },
+    "storage": {
+      "$ref": "#/$defs/storage"
+    },
     "database": {
       "$ref": "#/$defs/database"
     },
@@ -60,6 +63,33 @@
       "$ref": "#/$defs/upgrade"
     }
   },
+  "if": {
+    "properties": {
+      "storage": {
+        "type": "object",
+        "required": ["driver"],
+        "properties": {
+          "driver": { "const": "sqlite" }
+        }
+      }
+    },
+    "required": ["storage"]
+  },
+  "then": {
+    "properties": {
+      "storage": {
+        "required": ["driver", "sqlitePath"]
+      }
+    }
+  },
+  "else": {
+    "required": ["database"],
+    "properties": {
+      "database": {
+        "required": ["dsn"]
+      }
+    }
+  },
   "$defs": {
     "duration": {
       "type": "string",
@@ -80,11 +110,29 @@
       "minLength": 1,
       "maxLength": 255
     },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "default": {},
+      "properties": {
+        "driver": {
+          "type": "string",
+          "enum": ["postgres", "sqlite"],
+          "default": "postgres",
+          "description": "Storage engine driver. Defaults to postgres when omitted."
+        },
+        "sqlitePath": {
+          "$ref": "#/$defs/absolutePath",
+          "default": "/var/lib/yaginx/yaginx.db",
+          "x-env": "YAGINX_SQLITE_PATH",
+          "description": "SQLite database file path used when storage.driver is sqlite."
+        }
+      }
+    },
     "database": {
       "type": "object",
       "additionalProperties": false,
       "default": {},
-      "required": ["dsn"],
       "properties": {
         "dsn": {
           "type": "string",

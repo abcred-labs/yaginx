@@ -10,12 +10,17 @@ import (
 	"yaginx-gateway/internal/repository"
 )
 
+type acmeTriggerStore interface {
+	GetACMEDomainByName(context.Context, string) (repository.ACMEDomain, bool, bool, error)
+	GetACMEDomainStatus(context.Context, string) (repository.ACMEDomainStatus, error)
+}
+
 // acmeTrigger bridges the console's "立即申请证书" / status operations to the
 // ACME worker. It lives here, not in repository or acme, because those two
 // packages must not import each other (acme already imports repository) and
 // the management/webdomain handler must stay free of both.
 type acmeTrigger struct {
-	store  *repository.Postgres
+	store  acmeTriggerStore
 	worker func() *acme.Worker
 }
 

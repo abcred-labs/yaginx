@@ -10,7 +10,8 @@ import MenuIcon from '@/ui/menuIcons';
 import SidebarAccount from './SidebarAccount';
 import AppTopbar from './AppTopbar';
 import { PageMetaProvider } from './PageMeta';
-import { IMenuLink, menus } from '@/router/menu';
+import { IMenuLink, filterMenusByCapabilities, menus } from '@/router/menu';
+import { useCapabilities } from '@/hooks/useCapabilities';
 import { persistSidebarCollapsed, readSidebarCollapsed } from './sidebarPreference';
 import { buildLoginRedirectPath } from '@/utils/safeRedirect';
 
@@ -24,8 +25,7 @@ const toLeaf = (item: IMenuLink, parentPath = ''): MenuItemType => {
   };
 };
 
-// 二级菜单拍平成分组，省掉一次手风琴点击；收起态由 Menu 自动退化成图标加分隔线。
-const menuItems: MenuItemType[] = menus.map((section) =>
+const buildMenuItems = (items: IMenuLink[]): MenuItemType[] => items.map((section) =>
   section.children?.length
     ? {
       key: `group-${section.path}`,
@@ -35,15 +35,10 @@ const menuItems: MenuItemType[] = menus.map((section) =>
     }
     : toLeaf(section));
 
-// 详情页/创建页不在菜单里，退回到最长前缀匹配，避免导航整体失去选中态。
-const menuKeys = menus
-  .flatMap((section) => (section.children?.length ? section.children : [section]))
-  .map((item) => item.path);
-
-const findSelectedKey = (pathname: string): string | undefined => {
-  const exact = menuKeys.find((key) => key === pathname);
+const findSelectedKey = (pathname: string, keys: string[]): string | undefined => {
+  const exact = keys.find((key) => key === pathname);
   if (exact) return exact;
-  return menuKeys
+  return keys
     .filter((key) => key !== '/' && pathname.startsWith(key))
     .sort((a, b) => b.length - a.length)[0];
 };
@@ -64,7 +59,14 @@ const UserLayout: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { isAuthorized, authReady }: IAuthContext = useAuth();
+  const { capabilities } = useCapabilities();
   const [collapsed, setCollapsed] = useState(readSidebarCollapsed);
+  const visibleMenus = useMemo(() => filterMenusByCapabilities(menus, capabilities), [capabilities]);
+  const menuItems = useMemo(() => buildMenuItems(visibleMenus), [visibleMenus]);
+  const menuKeys = useMemo(
+    () => visibleMenus.flatMap((section) => (section.children?.length ? section.children : [section])).map((item) => item.path),
+    [visibleMenus],
+  );
   const updateCollapsed = (next: boolean) => {
     setCollapsed(next);
     persistSidebarCollapsed(next);
@@ -80,7 +82,7 @@ const UserLayout: React.FC = () => {
     }
   }, [authReady, isAuthorized, navigate, location.pathname, location.search]);
 
-  const selectedKey = useMemo(() => findSelectedKey(location.pathname), [location.pathname]);
+  const selectedKey = useMemo(() => findSelectedKey(location.pathname, menuKeys), [location.pathname, menuKeys]);
 
   if (!authReady) {
     // 静默刷新还没跑完：不知道到底算不算登录，先别渲染任何东西，也别跳转。

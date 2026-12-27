@@ -15,6 +15,7 @@ import ServerDataTable from '@/ui/ServerDataTable';
 import { WorkbenchPage } from '@/ui/workbench';
 import { buildWebsiteSearchRequest, websiteBatchDeleteResultText, websiteListOperationPath } from './websiteListState';
 import { websiteAnalyticsPath } from '@/utils/analyticsLinks';
+import { useCapabilities } from '@/hooks/useCapabilities';
 
 type CertificateFilter = 'all' | 'true' | 'false';
 interface FilterValues { domain: string; upstream: string; hasCertificate: CertificateFilter }
@@ -52,6 +53,8 @@ const websiteCertificateHosts = (record: Website): CertificateTargetHost[] => {
 
 const List: React.FC = () => {
   const navigate = useNavigate();
+  const { hasFeature } = useCapabilities();
+  const analyticsEnabled = hasFeature('analytics');
   const [reloadKey, setReloadKey] = useState(0);
   const [draftFilters, setDraftFilters] = useState<FilterValues>(EMPTY_FILTERS);
   const [appliedFilters, setAppliedFilters] = useState<Record<string, unknown>>({});
@@ -106,7 +109,16 @@ const List: React.FC = () => {
   };
 
   const columns = useMemo<ColumnDef<Website, unknown>[]>(() => [
-    { id: 'name', header: '站点名称', size: 260, cell: ({ row }) => <Button variant="link" className="h-auto p-0" onClick={() => navigate(websiteAnalyticsPath(requireInt64String(row.original.id, '网站 ID')))}>{row.original.name}</Button> },
+    {
+      id: 'name',
+      header: '站点名称',
+      size: 260,
+      cell: ({ row }) => {
+        const siteId = requireInt64String(row.original.id, '网站 ID');
+        const target = analyticsEnabled ? websiteAnalyticsPath(siteId) : websiteListOperationPath('edit', siteId);
+        return <Button variant="link" className="h-auto p-0" onClick={() => navigate(target)}>{row.original.name}</Button>;
+      },
+    },
     {
       id: 'primaryHost',
       header: '主站 Host',
@@ -179,7 +191,7 @@ const List: React.FC = () => {
             moreLabel={`更多操作：${record.name}`}
             primary={[
               { key: 'cert', label: '证书', onSelect: () => openCertManager(record) },
-              { key: 'analytics', label: '查看分析', onSelect: go('analytics') },
+              ...(analyticsEnabled ? [{ key: 'analytics', label: '查看分析', onSelect: go('analytics') }] : []),
               { key: 'edit', label: '配置', onSelect: go('edit') },
             ]}
             more={[

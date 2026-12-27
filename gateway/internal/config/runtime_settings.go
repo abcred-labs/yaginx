@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"yaginx-gateway/internal/platform/atomicfile"
@@ -216,10 +217,17 @@ func ValidateSharedRuntime(document map[string]any) error {
 // migration. The returned value is safe to marshal as a new config file.
 func BootstrapValues(values map[string]any) (map[string]any, error) {
 	out := map[string]any{"configVersion": float64(1)}
-	for _, name := range []string{"database", "node", "ports", "management", "listeners", "admin"} {
+	for _, name := range []string{"storage", "database", "node", "ports", "management", "listeners", "admin"} {
 		value, ok := values[name]
 		if !ok {
 			continue
+		}
+		if name == "database" && isSQLiteValues(values) {
+			if dbMap, isMap := value.(map[string]any); isMap {
+				if dsn, _ := dbMap["dsn"].(string); strings.TrimSpace(dsn) == "" {
+					continue
+				}
+			}
 		}
 		raw, err := json.Marshal(value)
 		if err != nil {

@@ -11,16 +11,42 @@ import (
 	"yaginx-gateway/internal/management"
 )
 
-// Store is the diagnostics slice of the management repository.
-type Store interface {
-	DatabasePerformance(context.Context) (management.DatabasePerformance, error)
+// OverviewStore provides cluster node health summaries when multi-node mode is active.
+type OverviewStore interface {
 	GatewayNodeHealthSummary(context.Context, int64) (management.GatewayHealthSummary, error)
 }
 
+// DatabaseStore provides PostgreSQL engine performance diagnostics.
+type DatabaseStore interface {
+	DatabasePerformance(context.Context) (management.DatabasePerformance, error)
+}
+
+// Store is the full diagnostics slice of the management repository.
+type Store interface {
+	OverviewStore
+	DatabaseStore
+}
+
 type Handler struct {
-	Store   Store
-	Observe management.ObserveRequest
-	Runtime func() management.GatewayRuntimeSnapshot
+	Store         Store
+	OverviewStore OverviewStore
+	DatabaseStore DatabaseStore
+	Observe       management.ObserveRequest
+	Runtime       func() management.GatewayRuntimeSnapshot
+}
+
+func (h Handler) overviewStore() OverviewStore {
+	if h.OverviewStore != nil {
+		return h.OverviewStore
+	}
+	return h.Store
+}
+
+func (h Handler) databaseStore() DatabaseStore {
+	if h.DatabaseStore != nil {
+		return h.DatabaseStore
+	}
+	return h.Store
 }
 
 func (h Handler) Routes(r chi.Router) {
@@ -35,8 +61,21 @@ func (h Handler) Overview(w http.ResponseWriter, r *http.Request) {
 		out.Runtime = h.Runtime()
 		out.AsOf = out.Runtime.AsOf
 	}
+	overviewStore := h.overviewStore()
+	if overviewStore == nil {
+		out.Health = management.GatewayHealthSummary{
+			Level:           "healthy",
+			Reasons:         []string{},
+			TotalNodes:      1,
+			ActiveNodes:     1,
+			LatestHeartbeat: out.AsOf,
+		}
+		h.Observe.Observe("overview", nil, started)
+		management.RespondStore(w, out, nil)
+		return
+	}
 	cutoff := time.Now().Add(-45 * time.Second).Unix()
-	health, err := h.Store.GatewayNodeHealthSummary(r.Context(), cutoff)
+	health, err := overviewStore.GatewayNodeHealthSummary(r.Context(), cutoff)
 	if err != nil {
 		h.Observe.Observe("overview", err, started)
 		management.RespondStore(w, out, err)
@@ -57,8 +96,13 @@ func (h Handler) Overview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h Handler) Database(w http.ResponseWriter, r *http.Request) {
+	dbStore := h.databaseStore()
+	if dbStore == nil {
+		management.FailFeatureRequiresPostgres(w)
+		return
+	}
 	started := time.Now()
-	out, err := h.Store.DatabasePerformance(r.Context())
+	out, err := dbStore.DatabasePerformance(r.Context())
 	h.Observe.Observe("database", err, started)
 	management.RespondStore(w, out, err)
 }

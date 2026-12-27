@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { DEFAULT_AUTH_INFO, IAuthInfo, useAccessStore } from "@/store/accessStore";
 import { logout as apiLogout } from "@/api/account";
+import { CapabilitiesProvider } from "@/hooks/useCapabilities";
 import workerScript from "@/worker";
 export interface IAuthContext {
   authInfo: IAuthInfo,
@@ -88,6 +89,12 @@ export const RootAuthProvider = ({ children }: any) => {
     () => ({ authInfo, isAuthorized, authReady: accessStore.authReady, login, logout }),
     [accessStore.token, accessStore.tokenExpireTime, isAuthorized, accessStore.authReady],
   );
-  return (<AuthContext.Provider value={value}>{children}</AuthContext.Provider>);
+  return (
+    <AuthContext.Provider value={value}>
+      <CapabilitiesProvider enabled={isAuthorized}>
+        {children}
+      </CapabilitiesProvider>
+    </AuthContext.Provider>
+  );
 };
 export const useAuth = () => useContext(AuthContext);

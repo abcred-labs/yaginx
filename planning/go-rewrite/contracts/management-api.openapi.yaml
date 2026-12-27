@@ -911,6 +911,19 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  /api/system/capabilities:
+    get:
+      tags: [diagnostics]
+      operationId: systemCapabilities
+      x-go-handler: internal/management/server.New
+      responses:
+        '200':
+          description: Active storage driver and optional feature capabilities for the authenticated Console.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SystemCapabilitiesEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /api/diagnostics/database:
     get:
       tags: [diagnostics]
@@ -2814,6 +2827,25 @@ components:
               sharedBlocksHit: { type: integer, format: int64 }
               tempBlocksRead: { type: integer, format: int64 }
               tempBlocksWritten: { type: integer, format: int64 }
+    SystemCapabilities:
+      type: object
+      additionalProperties: false
+      required: [storageDriver, features]
+      properties:
+        storageDriver: { type: string, enum: [postgres, sqlite] }
+        features:
+          type: object
+          additionalProperties: false
+          required: [multiNode, analytics, requestHistory, systemErrors, databaseDiagnostics, migrateToPostgres]
+          properties:
+            multiNode: { type: boolean }
+            analytics: { type: boolean }
+            requestHistory: { type: boolean }
+            systemErrors: { type: boolean }
+            databaseDiagnostics: { type: boolean }
+            migrateToPostgres: { type: boolean }
+    SystemCapabilitiesEnvelope:
+      allOf: [{ $ref: '#/components/schemas/EnvelopeBase' }, { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/SystemCapabilities' } } }]
     DatabasePerformanceEnvelope:
       allOf: [{ $ref: '#/components/schemas/EnvelopeBase' }, { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/DatabasePerformance' } } }]
     DiagnosticsOverview:

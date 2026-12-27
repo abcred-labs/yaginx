@@ -10,6 +10,39 @@ import (
 	"yaginx-gateway/internal/platform/hostnorm"
 )
 
+// LockLease represents an acquired ACME coordination lock.
+type LockLease interface {
+	Release(context.Context)
+}
+
+// Locker serializes concurrent ACME domain and account operations.
+type Locker interface {
+	AcquireDomainLock(ctx context.Context, domain string) (LockLease, bool, error)
+	AcquireAccountLock(ctx context.Context, directoryURL string) (LockLease, bool, error)
+}
+
+// PostgresLocker coordinates ACME locks across nodes using PostgreSQL session
+// advisory locks.
+type PostgresLocker struct {
+	Pool *pgxpool.Pool
+}
+
+func (l PostgresLocker) AcquireDomainLock(ctx context.Context, domain string) (LockLease, bool, error) {
+	lock, acquired, err := AcquireDomainLock(ctx, l.Pool, domain)
+	if err != nil || !acquired {
+		return nil, acquired, err
+	}
+	return lock, true, nil
+}
+
+func (l PostgresLocker) AcquireAccountLock(ctx context.Context, directoryURL string) (LockLease, bool, error) {
+	lock, acquired, err := AcquireAccountLock(ctx, l.Pool, directoryURL)
+	if err != nil || !acquired {
+		return nil, acquired, err
+	}
+	return lock, true, nil
+}
+
 // DomainLock owns a dedicated PostgreSQL session for the entire external ACME
 // order. Releasing its connection releases the advisory lock even on crash.
 type DomainLock struct {

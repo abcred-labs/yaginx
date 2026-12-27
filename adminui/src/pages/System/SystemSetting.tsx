@@ -8,6 +8,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import type { Control } from 'react-hook-form';
 import { Link } from 'react-router-dom';
+import { useCapabilities } from '@/hooks/useCapabilities';
 import {
   getRuntimeSetting,
   getRuntimeSettingStatus,
@@ -507,12 +508,18 @@ const RuntimeSettings: React.FC = () => {
     }
   };
 
+  const { isLiteMode } = useCapabilities();
   const advancedSpecs = useMemo(() => {
-    const specs = (runtime?.specs ?? []).filter(spec => spec.group === 'advanced');
+    const liteHiddenPrefixes = ['configSync', 'resourceReports', 'trafficAggregation', 'requestHistory'];
+    const specs = (runtime?.specs ?? []).filter((spec) => {
+      if (spec.group !== 'advanced') return false;
+      if (isLiteMode && spec.path.length > 0 && liteHiddenPrefixes.includes(spec.path[0])) return false;
+      return true;
+    });
     const keyword = advancedFilter.trim().toLowerCase();
     if (!keyword) return specs;
     return specs.filter(spec => spec.key.toLowerCase().includes(keyword) || spec.path.join('.').toLowerCase().includes(keyword));
-  }, [runtime?.specs, advancedFilter]);
+  }, [runtime?.specs, advancedFilter, isLiteMode]);
 
   const addCurrentIP = () => {
     if (!accessContext?.clientIP) return;
@@ -543,7 +550,7 @@ const RuntimeSettings: React.FC = () => {
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <TabsList>
                 <TabsTrigger value="proxy">代理连接</TabsTrigger>
-                <TabsTrigger value="collection">数据采集</TabsTrigger>
+                {!isLiteMode ? <TabsTrigger value="collection">数据采集</TabsTrigger> : null}
                 <TabsTrigger value="acme">证书</TabsTrigger>
                 <TabsTrigger value="logging">日志</TabsTrigger>
                 <TabsTrigger value="network">访问网段</TabsTrigger>

@@ -46,6 +46,10 @@ func (h Handler) PublicRoutes(r chi.Router) {
 }
 
 func (h Handler) Register(w http.ResponseWriter, r *http.Request) {
+	if h.Store == nil {
+		management.FailFeatureRequiresPostgres(w)
+		return
+	}
 	input, err := management.DecodeTypedJSONBody[management.NodeRegistrationRequest](r.Body, h.BodyMax)
 	if err != nil {
 		management.Fail(w, http.StatusInternalServerError, management.RequestError(err))
@@ -56,6 +60,10 @@ func (h Handler) Register(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h Handler) Heartbeat(w http.ResponseWriter, r *http.Request) {
+	if h.Store == nil {
+		management.FailFeatureRequiresPostgres(w)
+		return
+	}
 	input, err := management.DecodeTypedJSONBody[management.NodeHeartbeatRequest](r.Body, h.BodyMax)
 	if err != nil {
 		management.Fail(w, http.StatusInternalServerError, management.RequestError(err))
@@ -66,6 +74,10 @@ func (h Handler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h Handler) Search(w http.ResponseWriter, r *http.Request) {
+	if h.Store == nil {
+		management.FailFeatureRequiresPostgres(w)
+		return
+	}
 	input, err := management.DecodeTypedJSONBody[management.GatewayNodeSearchRequest](r.Body, h.BodyMax)
 	if err != nil {
 		management.Fail(w, http.StatusBadRequest, management.RequestError(err))
@@ -81,11 +93,19 @@ func (h Handler) Search(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h Handler) Get(w http.ResponseWriter, r *http.Request) {
+	if h.Store == nil {
+		management.FailFeatureRequiresPostgres(w)
+		return
+	}
 	out, err := h.Store.GetGatewayNode(r.Context(), r.URL.Query().Get("id"))
 	management.RespondMissingAsNull(w, out, err)
 }
 
 func (h Handler) Disable(w http.ResponseWriter, r *http.Request) {
+	if h.Store == nil {
+		management.FailFeatureRequiresPostgres(w)
+		return
+	}
 	input, err := management.DecodeTypedJSONBody[management.GatewayNodeDisableRequest](r.Body, h.BodyMax)
 	if err != nil {
 		management.Fail(w, http.StatusInternalServerError, management.RequestError(err))
@@ -96,6 +116,10 @@ func (h Handler) Disable(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h Handler) Delete(w http.ResponseWriter, r *http.Request) {
+	if h.Store == nil {
+		management.FailFeatureRequiresPostgres(w)
+		return
+	}
 	input, err := management.DecodeTypedJSONBody[management.GatewayNodeDeleteRequest](r.Body, h.BodyMax)
 	if err != nil {
 		management.Fail(w, http.StatusBadRequest, management.RequestError(err))
@@ -106,6 +130,10 @@ func (h Handler) Delete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h Handler) Reload(w http.ResponseWriter, r *http.Request) {
+	if h.Store == nil {
+		management.FailFeatureRequiresPostgres(w)
+		return
+	}
 	input, err := management.DecodeTypedJSONBody[management.GatewayNodeReloadRequest](r.Body, h.BodyMax)
 	if err != nil {
 		management.Fail(w, http.StatusInternalServerError, management.RequestError(err))
@@ -116,6 +144,10 @@ func (h Handler) Reload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h Handler) Restart(w http.ResponseWriter, r *http.Request) {
+	if h.Store == nil {
+		management.FailFeatureRequiresPostgres(w)
+		return
+	}
 	input, err := management.DecodeTypedJSONBody[management.GatewayNodeReloadRequest](r.Body, h.BodyMax)
 	if err != nil {
 		management.Fail(w, http.StatusBadRequest, management.RequestError(err))

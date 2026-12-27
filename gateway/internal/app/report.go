@@ -56,6 +56,10 @@ func runReport(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		fmt.Fprintf(stderr, "load configuration: %v\n", err)
 		return 1
 	}
+	if cfg.IsSQLite() {
+		fmt.Fprintln(stderr, "report commands require PostgreSQL Full Mode (not supported in SQLite Lite Mode)")
+		return 1
+	}
 	options, err := runtimePoolOptions(cfg)
 	if err != nil {
 		fmt.Fprintf(stderr, "database options: %v\n", err)
@@ -94,6 +98,10 @@ func runReportReset(ctx context.Context, args []string, stdout, stderr io.Writer
 	cfg, err := config.LoadRuntime(*path)
 	if err != nil {
 		fmt.Fprintf(stderr, "load configuration: %v\n", err)
+		return 1
+	}
+	if cfg.IsSQLite() {
+		fmt.Fprintln(stderr, "report commands require PostgreSQL Full Mode (not supported in SQLite Lite Mode)")
 		return 1
 	}
 	options, err := runtimePoolOptions(cfg)

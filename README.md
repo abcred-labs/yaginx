@@ -86,6 +86,7 @@ in the [installation runbook](docs/go-version-new-install-runbook.md).
 - [Installation guide](docs/installation-guide.md)
 - [Installation and operations runbook](docs/go-version-new-install-runbook.md)
 - [Migration contract](docs/migrations.md)
+- [SQLite Lite Mode & PostgreSQL migration](docs/lite-to-postgres-migration.md)
 - [Public migration runbook](docs/public-migration-runbook.md)
 - [PostgreSQL operations standard](docs/postgresql-operations-standard.md)
 - [Release readiness and support matrix](docs/release-readiness.md)

@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -94,6 +95,8 @@ func (a *setupAuth) consume() {
 }
 
 type setupRequest struct {
+	StorageDriver        string `json:"storageDriver"`
+	SQLitePath           string `json:"sqlitePath"`
 	Host                 string `json:"host"`
 	Port                 int    `json:"port"`
 	Database             string `json:"database"`
@@ -387,26 +390,43 @@ func decodeSetupRequest(r *http.Request) (setupRequest, error) {
 	if err := json.NewDecoder(limited).Decode(&request); err != nil {
 		return setupRequest{}, fmt.Errorf("invalid request")
 	}
+	request.StorageDriver = strings.ToLower(strings.TrimSpace(request.StorageDriver))
+	request.SQLitePath = strings.TrimSpace(request.SQLitePath)
 	request.Host = strings.TrimSpace(request.Host)
 	request.Database = strings.TrimSpace(request.Database)
 	request.Username = strings.TrimSpace(request.Username)
 	request.SSLMode = strings.TrimSpace(request.SSLMode)
 	request.ACMEEmail = strings.TrimSpace(request.ACMEEmail)
 	request.AdminEmail = strings.TrimSpace(request.AdminEmail)
-	if request.Port == 0 {
-		request.Port = 5432
+	if request.StorageDriver == "" {
+		request.StorageDriver = config.StorageDriverPostgres
 	}
-	if request.SSLMode == "" {
-		request.SSLMode = "disable"
+	if request.StorageDriver != config.StorageDriverPostgres && request.StorageDriver != config.StorageDriverSQLite {
+		return setupRequest{}, fmt.Errorf("storageDriver must be postgres or sqlite")
 	}
-	if request.Host == "" || request.Database == "" || request.Username == "" || request.Password == "" {
-		return setupRequest{}, fmt.Errorf("database host, database name, username, and password are required")
-	}
-	if request.Port < 1 || request.Port > 65535 {
-		return setupRequest{}, fmt.Errorf("database port is invalid")
-	}
-	if request.SSLMode != "disable" && request.SSLMode != "require" && request.SSLMode != "verify-full" {
-		return setupRequest{}, fmt.Errorf("ssl mode must be disable, require, or verify-full")
+	if request.StorageDriver == config.StorageDriverSQLite {
+		if request.SQLitePath == "" {
+			request.SQLitePath = config.DefaultSQLitePath
+		}
+		if !filepath.IsAbs(request.SQLitePath) && !strings.HasPrefix(request.SQLitePath, "/") {
+			return setupRequest{}, fmt.Errorf("sqlitePath must be an absolute path")
+		}
+	} else {
+		if request.Port == 0 {
+			request.Port = 5432
+		}
+		if request.SSLMode == "" {
+			request.SSLMode = "disable"
+		}
+		if request.Host == "" || request.Database == "" || request.Username == "" || request.Password == "" {
+			return setupRequest{}, fmt.Errorf("database host, database name, username, and password are required")
+		}
+		if request.Port < 1 || request.Port > 65535 {
+			return setupRequest{}, fmt.Errorf("database port is invalid")
+		}
+		if request.SSLMode != "disable" && request.SSLMode != "require" && request.SSLMode != "verify-full" {
+			return setupRequest{}, fmt.Errorf("ssl mode must be disable, require, or verify-full")
+		}
 	}
 	if request.Action == "create-database" {
 		return setupRequest{}, fmt.Errorf("create-database is no longer supported; create an empty database first")
@@ -443,6 +463,11 @@ func setupDSN(request setupRequest) (string, error) {
 }
 
 func inspectSetupDatabase(ctx context.Context, request setupRequest) (database.State, error) {
+	if request.StorageDriver == config.StorageDriverSQLite {
+		checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		return database.SQLiteStatus(checkCtx, request.SQLitePath)
+	}
 	dsn, err := setupDSN(request)
 	if err != nil {
 		return "", err
@@ -457,6 +482,15 @@ func inspectSetupDatabase(ctx context.Context, request setupRequest) (database.S
 }
 
 func setupAccountExists(ctx context.Context, request setupRequest) bool {
+	if request.StorageDriver == config.StorageDriverSQLite {
+		db, err := database.OpenSQLite(ctx, request.SQLitePath)
+		if err != nil {
+			return false
+		}
+		defer db.Close()
+		count, err := repository.NewSQLite(db).CountAccounts(ctx)
+		return err == nil && count > 0
+	}
 	dsn, err := setupDSN(request)
 	if err != nil {
 		return false
@@ -479,6 +513,9 @@ func setupAccountExists(ctx context.Context, request setupRequest) bool {
 }
 
 func applySetupDatabase(ctx context.Context, configPath string, request setupRequest) error {
+	if request.StorageDriver == config.StorageDriverSQLite {
+		return applySetupSQLite(ctx, configPath, request)
+	}
 	dsn, err := setupDSN(request)
 	if err != nil {
 		return err
@@ -605,6 +642,50 @@ func safeSetupError(err error, request setupRequest) error {
 		message = strings.ReplaceAll(message, request.AdminPassword, "[administrator-password]")
 	}
 	return fmt.Errorf("%s", message)
+}
+
+func applySetupSQLite(ctx context.Context, configPath string, request setupRequest) error {
+	state, err := inspectSetupDatabase(ctx, request)
+	if err != nil {
+		return err
+	}
+	if state == database.StateUnsupported {
+		return fmt.Errorf("sqlite schema is unsupported; automatic setup is refused")
+	}
+	if state == database.StateUninitialized {
+		if err := database.InitializeSQLite(ctx, request.SQLitePath, io.Discard); err != nil {
+			return err
+		}
+	} else {
+		if err := database.MigrateSQLite(ctx, request.SQLitePath, io.Discard); err != nil {
+			return err
+		}
+	}
+	values, err := config.NewSQLiteRuntimeValues(request.SQLitePath)
+	if err != nil {
+		return err
+	}
+	if err := applySetupOptions(values, request); err != nil {
+		return err
+	}
+	db, err := database.OpenSQLite(ctx, request.SQLitePath)
+	if err != nil {
+		return err
+	}
+	store := repository.NewSQLite(db)
+	count, err := store.CountAccounts(ctx)
+	if err == nil && count == 0 {
+		if request.AdminEmail == "" {
+			_ = db.Close()
+			return fmt.Errorf("administrator email and password are required for the first account")
+		}
+		err = store.CreateInitialAccount(ctx, request.AdminEmail, request.AdminPassword)
+	}
+	_ = db.Close()
+	if err != nil {
+		return err
+	}
+	return config.SaveRuntime(configPath, values)
 }
 
 func applySetupOptions(values map[string]any, request setupRequest) error {

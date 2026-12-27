@@ -56,6 +56,9 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	if err != nil {
 		return runSetup(ctx, *path, fmt.Sprintf("runtime configuration is missing or invalid: %v", err), stdout, stderr)
 	}
+	if cfg.IsSQLite() {
+		return runServeSQLite(ctx, *path, cfg, *validateOnly, stdout, stderr)
+	}
 	checkContext, checkCancel := context.WithTimeout(ctx, 10*time.Second)
 	if err := database.Check(checkContext, cfg.DatabaseDSN(), cfg.Int("database", "minimumServerMajor")); err != nil {
 		checkCancel()

@@ -12,6 +12,7 @@ import { hasDuplicateTransformKey, locationRewritePreset, proxyTransformKeys } f
 import { RoutesSection } from './RoutesSection';
 import { TabRequestHistory } from './TabRequestHistory';
 import { websiteAnalyticsPath } from '@/utils/analyticsLinks';
+import { useCapabilities } from '@/hooks/useCapabilities';
 import { websiteUpdatePayload } from './websiteUpdatePayload';
 import { AddButton, EditorCard, Eyebrow, FieldGrid, IconRemoveButton, padIndex, type WebsiteForm } from './WorkspaceParts';
 
@@ -224,6 +225,13 @@ const AccessControlSection: React.FC = () => (
 export const WebsiteWorkspace: React.FC<{ section: WorkspaceSection }> = ({ section }) => {
   const { id = '' } = useParams();
   const navigate = useNavigate();
+  const { hasFeature } = useCapabilities();
+  const analyticsEnabled = hasFeature('analytics');
+  const historyEnabled = hasFeature('requestHistory');
+  const visibleSections = useMemo(
+    () => (historyEnabled ? sections : sections.filter((item) => item.id !== 'history')),
+    [historyEnabled],
+  );
   const form = useForm<WebsiteUpsertInput>({ mode: 'onChange', defaultValues: {} });
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -347,14 +355,14 @@ export const WebsiteWorkspace: React.FC<{ section: WorkspaceSection }> = ({ sect
       backTo="/website/list"
       extra={<>
         <SignalTag tone={status.tone}>{status.label}</SignalTag>
-        <Button variant="outline" onClick={() => navigate(websiteAnalyticsPath(id))}>查看分析</Button>
+        {analyticsEnabled && <Button variant="outline" onClick={() => navigate(websiteAnalyticsPath(id))}>查看分析</Button>}
         <Button variant="outline" disabled={saving} loading={loadState === 'loading'} onClick={() => load()}>重新加载</Button>
         <Button type="submit" form="website-workspace-form" disabled={!isReady} loading={saving}><Save className="size-4" aria-hidden="true" />保存所有变更</Button>
       </>}
     >
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[220px_minmax(0,1fr)]">
         <nav aria-label="站点配置分区" className="grid grid-cols-1 gap-px rounded-md border border-border bg-card p-2 sm:grid-cols-2 lg:flex lg:flex-col">
-          {sections.map((item) => (
+          {visibleSections.map((item) => (
             <NavLink
               key={item.id}
               to={`/website/${id}${item.path}`}

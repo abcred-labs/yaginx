@@ -43,9 +43,37 @@ type issuedCertificate struct {
 	OrderURL string
 }
 
+// Store is the persistence contract required by the ACME worker. Both the
+// PostgreSQL and SQLite repositories implement this interface.
+type Store interface {
+	PurgeCompletedACMEOrders(context.Context, time.Duration) (int64, error)
+	PruneACMEAttempts(context.Context) error
+	ListDomainsDueForRenewal(context.Context) ([]repository.ACMEDomain, error)
+	ForceRetryNow(context.Context, string) error
+	FailInvalidACMEDomain(context.Context, int64, string, string, string) error
+	CertificateDue(context.Context, string, time.Time) (bool, error)
+	RecordACMELockConflict(context.Context, string, string, time.Time) error
+	BeginACMEAttempt(context.Context, string, string) (int64, bool, string, error)
+	FinishACMEAttempt(context.Context, int64, string, string, string, int64, string) (bool, error)
+	StartACMEOrder(context.Context, string, string) (int64, bool, error)
+	ACMEOrderAttempt(context.Context, int64) (int, error)
+	MarkACMEAuthorizing(context.Context, int64, string) error
+	MarkACMEFinalizing(context.Context, int64, string) error
+	CompleteACMEOrder(context.Context, int64, int64, string, []byte, []byte) error
+	FailACMEOrder(context.Context, int64, int64, string) error
+	RetryACMEOrder(context.Context, int64, string, string, time.Time) error
+	RecordACMEOrderEvent(context.Context, int64, string, string, string, string, string) error
+	LoadACMEAccount(context.Context, string) (repository.ACMEAccount, bool, error)
+	SaveACMEAccount(context.Context, string, string, string, []byte, []byte) (repository.ACMEAccount, error)
+}
+
+type acmeKeyValuePruner interface {
+	PruneACMEKeyValues(context.Context, time.Time) error
+}
+
 type Worker struct {
-	store  *repository.Postgres
-	pool   *pgxpool.Pool
+	store  Store
+	locker Locker
 	nodeID string
 	config Settings
 	logger *slog.Logger
@@ -66,6 +94,15 @@ func NewWorker(store *repository.Postgres, pool *pgxpool.Pool, nodeID string, se
 	if store == nil || pool == nil || strings.TrimSpace(nodeID) == "" {
 		return nil, fmt.Errorf("ACME store, pool and node ID are required")
 	}
+	return NewWorkerWithStore(store, PostgresLocker{Pool: pool}, nodeID, settings, logger)
+}
+
+// NewWorkerWithStore constructs an ACME worker backed by any Store and Locker
+// implementation (PostgreSQL multi-node or SQLite single-node).
+func NewWorkerWithStore(store Store, locker Locker, nodeID string, settings Settings, logger *slog.Logger) (*Worker, error) {
+	if store == nil || locker == nil || strings.TrimSpace(nodeID) == "" {
+		return nil, fmt.Errorf("ACME store, locker and node ID are required")
+	}
 	if strings.TrimSpace(settings.DirectoryURL) == "" || strings.TrimSpace(settings.Email) == "" {
 		return nil, fmt.Errorf("ACME directory URL and email are required")
 	}
@@ -84,7 +121,7 @@ func NewWorker(store *repository.Postgres, pool *pgxpool.Pool, nodeID string, se
 	if logger == nil {
 		logger = slog.Default()
 	}
-	worker := &Worker{store: store, pool: pool, nodeID: nodeID, config: settings, logger: logger.With("component", "acme")}
+	worker := &Worker{store: store, locker: locker, nodeID: nodeID, config: settings, logger: logger.With("component", "acme")}
 	if settings.Preflight == nil {
 		worker.config.Preflight = func(ctx context.Context, domain string, provider KeyValueProvider) error {
 			return PreflightDomain(ctx, domain, provider, nil, nil)
@@ -124,8 +161,10 @@ func (w *Worker) ScanOnce(ctx context.Context) {
 	if err := w.store.PruneACMEAttempts(ctx); err != nil {
 		w.logger.Error("prune ACME attempts", "error", err)
 	}
-	if err := w.store.PruneACMEKeyValues(ctx, time.Now().UTC()); err != nil {
-		w.logger.Error("prune ACME key values", "error", err)
+	if pruner, ok := w.store.(acmeKeyValuePruner); ok {
+		if err := pruner.PruneACMEKeyValues(ctx, time.Now().UTC()); err != nil {
+			w.logger.Error("prune ACME key values", "error", err)
+		}
 	}
 	domains, err := w.store.ListDomainsDueForRenewal(ctx)
 	if err != nil {
@@ -201,7 +240,7 @@ func (w *Worker) processDomain(ctx context.Context, domain repository.ACMEDomain
 			return ProcessResult{Status: StatusAlreadyValid, Message: "证书已有效，无需重新申请"}
 		}
 	}
-	lock, acquired, err := AcquireDomainLock(ctx, w.pool, normalized)
+	lock, acquired, err := w.locker.AcquireDomainLock(ctx, normalized)
 	if err != nil {
 		w.logger.Error("acquire ACME domain lock", "domain", normalized, "error", err)
 		w.recordSystemError("domain_lock", "ACME_DOMAIN_LOCK_FAILED", err)
@@ -397,7 +436,7 @@ func (w *Worker) newLegoClient(account *legoUser) (*lego.Client, error) {
 }
 
 func (w *Worker) ensureRegisteredAccount(ctx context.Context, account *legoUser) (*legoUser, *lego.Client, error) {
-	lock, acquired, err := AcquireAccountLock(ctx, w.pool, w.config.DirectoryURL)
+	lock, acquired, err := w.locker.AcquireAccountLock(ctx, w.config.DirectoryURL)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -438,7 +477,7 @@ func (w *Worker) ensureRegisteredAccount(ctx context.Context, account *legoUser)
 }
 
 func (w *Worker) loadOrCreateAccount(ctx context.Context) (*legoUser, error) {
-	lock, acquired, err := AcquireAccountLock(ctx, w.pool, w.config.DirectoryURL)
+	lock, acquired, err := w.locker.AcquireAccountLock(ctx, w.config.DirectoryURL)
 	if err != nil {
 		return nil, err
 	}

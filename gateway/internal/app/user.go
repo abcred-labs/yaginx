@@ -90,6 +90,15 @@ func withUserStore(ctx context.Context, path string, stderr io.Writer, operation
 		fmt.Fprintf(stderr, "load configuration: %v\n", err)
 		return 1
 	}
+	if cfg.IsSQLite() {
+		db, err := database.OpenSQLite(ctx, cfg.SQLitePath())
+		if err != nil {
+			fmt.Fprintf(stderr, "open sqlite database: %v\n", err)
+			return 1
+		}
+		defer db.Close()
+		return operation(repository.NewSQLite(db))
+	}
 	poolOptions, err := runtimePoolOptions(cfg)
 	if err != nil {
 		fmt.Fprintf(stderr, "database configuration: %v\n", err)

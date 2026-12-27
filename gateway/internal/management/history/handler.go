@@ -27,6 +27,10 @@ func (h Handler) Routes(r chi.Router) {
 }
 
 func (h Handler) Search(w http.ResponseWriter, r *http.Request) {
+	if h.Store == nil {
+		management.FailFeatureRequiresPostgres(w)
+		return
+	}
 	input, err := management.DecodeBody[management.RequestHistorySearchQuery](r, h.BodyMax)
 	if err != nil {
 		management.Fail(w, http.StatusBadRequest, management.RequestError(err))
@@ -47,6 +51,10 @@ func (h Handler) Search(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h Handler) Get(w http.ResponseWriter, r *http.Request) {
+	if h.Store == nil {
+		management.FailFeatureRequiresPostgres(w)
+		return
+	}
 	id, err := management.RequiredIDQuery(r, "id")
 	if err != nil {
 		management.Fail(w, http.StatusBadRequest, "invalid query")

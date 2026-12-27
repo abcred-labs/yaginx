@@ -14,17 +14,23 @@ import (
 	"yaginx-gateway/internal/management"
 )
 
-// Store is the analytics slice of the management repository.
+// CatalogStore is the configuration-oriented resource catalog slice that stays
+// available even in Lite Mode without traffic telemetry tables.
+type CatalogStore interface {
+	ResourceCatalog(context.Context, management.ResourceCatalogQuery) (management.ResourceCatalog, error)
+	DomainResourceView(context.Context, management.DomainResourceViewQuery) (management.DomainResourceView, error)
+	WebsiteResourceView(context.Context, management.WebsiteResourceViewQuery) (management.WebsiteResourceView, error)
+}
+
+// Store is the full analytics slice of the management repository.
 type Store interface {
+	CatalogStore
 	AnalyticsSummary(context.Context, management.AnalyticsQuery) (management.AnalyticsSummary, error)
 	AnalyticsDomains(context.Context, management.AnalyticsQuery) (management.AnalyticsDomains, error)
 	AnalyticsTimeseries(context.Context, management.AnalyticsQuery) (management.AnalyticsTimeseries, error)
 	AnalyticsContributions(context.Context, management.AnalyticsQuery) (management.AnalyticsContributions, error)
 	AnalyticsDetails(context.Context, management.AnalyticsPagedQuery) (management.AnalyticsDetails, error)
 	AnalyticsOverview(context.Context, management.AnalyticsOverviewQuery) (management.AnalyticsOverview, error)
-	ResourceCatalog(context.Context, management.ResourceCatalogQuery) (management.ResourceCatalog, error)
-	DomainResourceView(context.Context, management.DomainResourceViewQuery) (management.DomainResourceView, error)
-	WebsiteResourceView(context.Context, management.WebsiteResourceViewQuery) (management.WebsiteResourceView, error)
 }
 
 // Handler owns the analytics operations. ActiveProxyRequests is read live from
@@ -32,9 +38,17 @@ type Store interface {
 // analytics value that cannot come from a materialized bucket.
 type Handler struct {
 	Store               Store
+	CatalogStore        CatalogStore
 	BodyMax             int64
 	ActiveProxyRequests func() int64
 	Observe             management.ObserveRequest
+}
+
+func (h Handler) catalogStore() CatalogStore {
+	if h.CatalogStore != nil {
+		return h.CatalogStore
+	}
+	return h.Store
 }
 
 func (h Handler) Routes(r chi.Router) {
@@ -50,6 +64,10 @@ func (h Handler) Routes(r chi.Router) {
 // Overview answers with only the requested sections, so the console's
 // dashboard needs one request where it previously fired three.
 func (h Handler) Overview(w http.ResponseWriter, r *http.Request) {
+	if h.Store == nil {
+		management.FailFeatureRequiresPostgres(w)
+		return
+	}
 	started := time.Now()
 	input, err := management.DecodeTypedJSONBody[management.AnalyticsOverviewQuery](r.Body, h.BodyMax)
 	if err == nil {
@@ -69,24 +87,40 @@ func (h Handler) Overview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h Handler) Domains(w http.ResponseWriter, r *http.Request) {
+	if h.Store == nil {
+		management.FailFeatureRequiresPostgres(w)
+		return
+	}
 	h.respondQuery(w, r, "domains", func(ctx context.Context, query management.AnalyticsQuery) (any, error) {
 		return h.Store.AnalyticsDomains(ctx, query)
 	})
 }
 
 func (h Handler) Timeseries(w http.ResponseWriter, r *http.Request) {
+	if h.Store == nil {
+		management.FailFeatureRequiresPostgres(w)
+		return
+	}
 	h.respondQuery(w, r, "timeseries", func(ctx context.Context, query management.AnalyticsQuery) (any, error) {
 		return h.Store.AnalyticsTimeseries(ctx, query)
 	})
 }
 
 func (h Handler) Contributions(w http.ResponseWriter, r *http.Request) {
+	if h.Store == nil {
+		management.FailFeatureRequiresPostgres(w)
+		return
+	}
 	h.respondQuery(w, r, "contributions", func(ctx context.Context, query management.AnalyticsQuery) (any, error) {
 		return h.Store.AnalyticsContributions(ctx, query)
 	})
 }
 
 func (h Handler) Details(w http.ResponseWriter, r *http.Request) {
+	if h.Store == nil {
+		management.FailFeatureRequiresPostgres(w)
+		return
+	}
 	started := time.Now()
 	input, err := management.DecodeTypedJSONBody[management.AnalyticsPagedQuery](r.Body, h.BodyMax)
 	if err == nil {
@@ -103,6 +137,11 @@ func (h Handler) Details(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h Handler) Catalog(w http.ResponseWriter, r *http.Request) {
+	catalog := h.catalogStore()
+	if catalog == nil {
+		management.FailFeatureRequiresPostgres(w)
+		return
+	}
 	started := time.Now()
 	page, err := management.ParsePageQuery(r)
 	if err != nil {
@@ -116,7 +155,7 @@ func (h Handler) Catalog(w http.ResponseWriter, r *http.Request) {
 		WebsiteAssociation: management.QueryValue(r, "websiteAssociation"),
 		PageRequest:        page,
 	}
-	out, err := h.Store.ResourceCatalog(r.Context(), query)
+	out, err := catalog.ResourceCatalog(r.Context(), query)
 	h.Observe.Observe("catalog", err, started)
 	management.RespondStore(w, out, err)
 }
@@ -125,6 +164,11 @@ func (h Handler) Catalog(w http.ResponseWriter, r *http.Request) {
 // console used to call two endpoints whose payloads differed only in whether a
 // website record was present.
 func (h Handler) Subject(w http.ResponseWriter, r *http.Request) {
+	catalog := h.catalogStore()
+	if catalog == nil {
+		management.FailFeatureRequiresPostgres(w)
+		return
+	}
 	started := time.Now()
 	window, err := windowQuery(r)
 	if err != nil {
@@ -140,7 +184,7 @@ func (h Handler) Subject(w http.ResponseWriter, r *http.Request) {
 			management.Fail(w, http.StatusBadRequest, "invalid query")
 			return
 		}
-		view, err := h.Store.DomainResourceView(r.Context(), management.DomainResourceViewQuery{ResourceViewQuery: window, Host: key})
+		view, err := catalog.DomainResourceView(r.Context(), management.DomainResourceViewQuery{ResourceViewQuery: window, Host: key})
 		h.Observe.Observe("subject", err, started)
 		management.RespondMissingAsNull(w, management.AnalyticsSubjectView{
 			SubjectType: "domain",
@@ -154,7 +198,7 @@ func (h Handler) Subject(w http.ResponseWriter, r *http.Request) {
 			management.Fail(w, http.StatusBadRequest, "invalid query")
 			return
 		}
-		view, err := h.Store.WebsiteResourceView(r.Context(), management.WebsiteResourceViewQuery{ResourceViewQuery: window, ID: key})
+		view, err := catalog.WebsiteResourceView(r.Context(), management.WebsiteResourceViewQuery{ResourceViewQuery: window, ID: key})
 		h.Observe.Observe("subject", err, started)
 		website := view.Website
 		management.RespondMissingAsNull(w, management.AnalyticsSubjectView{

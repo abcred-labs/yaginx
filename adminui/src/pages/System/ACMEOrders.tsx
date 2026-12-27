@@ -5,6 +5,7 @@ import {
 import type { ColumnDef } from '@tanstack/react-table';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { useCapabilities } from '@/hooks/useCapabilities';
 import { ACMEOrder, ACMEOrderLog, getACMELogs, getACMEOrderLogs, getACMEOrders, cancelACMEOrder, retryACMEOrder } from '@/api/acme';
 import { notifySuccess } from '@/ui/notify';
 import { SectionCard, WorkbenchPage, WorkbenchTabs } from '@/ui/workbench';
@@ -28,6 +29,8 @@ const logColor = (result?: string) => result === 'failure' ? 'error' : result ==
 
 const ACMEOrders: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
+  const { hasFeature, isLiteMode } = useCapabilities();
+  const systemErrorsEnabled = hasFeature('systemErrors');
   const queryDomain = searchParams.get('domain') ?? '';
   const [rows, setRows] = useState<ACMEOrder[]>([]);
   const [loading, setLoading] = useState(false);
@@ -142,7 +145,11 @@ const ACMEOrders: React.FC = () => {
   };
   useEffect(() => { setDomain(queryDomain); }, [queryDomain]);
   useEffect(() => { void load(); }, [domain]);
-  useEffect(() => { void loadSystemLogs(); }, []);
+  useEffect(() => {
+    if (systemErrorsEnabled) {
+      void loadSystemLogs();
+    }
+  }, [systemErrorsEnabled]);
   useEffect(() => () => {
     ordersAbortRef.current?.abort();
     logsAbortRef.current?.abort();
@@ -183,7 +190,9 @@ const ACMEOrders: React.FC = () => {
     if (r?.code !== 200) return;
     notifySuccess(msg);
     await load();
-    await loadSystemLogs();
+    if (systemErrorsEnabled) {
+      await loadSystemLogs();
+    }
     if (drawerOpen && selected) await loadOrderLogs(selected, orderLogsPage);
   };
 
@@ -237,7 +246,7 @@ const ACMEOrders: React.FC = () => {
             key: 'orders',
             label: '订单',
             children: (
-              <SectionCard title="订单列表" description="订单状态来自共享 PostgreSQL。">
+              <SectionCard title="订单列表" description={isLiteMode ? '订单状态保存在本地 SQLite 数据库。' : '订单状态来自共享 PostgreSQL。'}>
                 <div className="mb-4 flex items-center gap-2">
                   <Input
                     className="w-64"
@@ -252,7 +261,7 @@ const ACMEOrders: React.FC = () => {
               </SectionCard>
             ),
           },
-          {
+          ...(systemErrorsEnabled ? [{
             key: 'system-errors',
             label: '系统错误',
             children: (
@@ -268,7 +277,7 @@ const ACMEOrders: React.FC = () => {
                 />
               </SectionCard>
             ),
-          },
+          }] : []),
         ]}
       />
       <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>

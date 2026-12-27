@@ -37,6 +37,15 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int
 
 	checkContext, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	if cfg.IsSQLite() {
+		state, err := database.SQLiteStatus(checkContext, cfg.SQLitePath())
+		if err != nil {
+			fmt.Fprintf(stderr, "sqlite connectivity: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "sqlite connectivity: ok (%s, state=%s)\n", cfg.SQLitePath(), state)
+		return 0
+	}
 	if err := database.Check(checkContext, cfg.DatabaseDSN(), cfg.Int("database", "minimumServerMajor")); err != nil {
 		fmt.Fprintf(stderr, "database connectivity: %v\n", err)
 		return 1
