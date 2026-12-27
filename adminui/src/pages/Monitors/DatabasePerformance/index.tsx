@@ -1,6 +1,7 @@
 import { getDatabasePerformance, type DatabaseHealthLevel, type IDatabasePerformance } from "@/api/analytics";
 import { formatBytes, formatNumber } from "@/utils/formatters";
-import { Badge, Button, CopyableText, DataTable, Statistic, StatusBadge, Tooltip, TooltipContent, TooltipTrigger } from "@modra/react";
+import { Badge, Button, DataTable, Statistic, Tooltip, TooltipContent, TooltipTrigger } from "@modra/react";
+import { CommandSnippet } from "@/components/CommandSnippet";
 import Loading from "@/components/Loading";
 import type { ColumnDef, PaginationState } from "@tanstack/react-table";
 import dayjs from "dayjs";
@@ -107,15 +108,14 @@ const LiteStorageAndUpgradePage: React.FC = () => (
     eyebrow="SYSTEM / STORAGE"
     title="存储与升级（SQLite 轻量模式）"
     description="当前实例运行在单机 SQLite 轻量模式（WAL），可随时一键无损迁移至 PostgreSQL 完整模式。"
-    extra={<StatusBadge tone="warning" dot>SQLite Lite Mode</StatusBadge>}
   >
     <div className="space-y-4">
       <SectionCard title="1. 在线安全备份（WAL 模式）" description="WAL 模式下切勿直接 cp 主库文件，请使用 SQLite 在线备份或控制面导出命令。">
         <div className="space-y-2 rounded-md border border-border bg-muted/40 p-3">
           <div className="text-xs text-muted-foreground">SQLite 在线热备：</div>
-          <div className="overflow-x-auto"><CopyableText monospace value={LITE_BACKUP_CMD}>{LITE_BACKUP_CMD}</CopyableText></div>
+          <CommandSnippet value={LITE_BACKUP_CMD} label="WAL 热备命令" />
           <div className="pt-2 text-xs text-muted-foreground">或导出完整控制面状态包（自动以 0600 权限写出）：</div>
-          <div className="overflow-x-auto"><CopyableText monospace value={LITE_EXPORT_CMD}>{LITE_EXPORT_CMD}</CopyableText></div>
+          <CommandSnippet value={LITE_EXPORT_CMD} label="导出命令" />
         </div>
       </SectionCard>
       <SectionCard
@@ -124,16 +124,16 @@ const LiteStorageAndUpgradePage: React.FC = () => (
       >
         <div className="space-y-2 rounded-md border border-border bg-muted/40 p-3">
           <div className="text-xs text-muted-foreground">步骤 A：在线只读预演检查</div>
-          <div className="overflow-x-auto"><CopyableText monospace value={LITE_DRYRUN_CMD}>{LITE_DRYRUN_CMD}</CopyableText></div>
+          <CommandSnippet value={LITE_DRYRUN_CMD} label="迁移预演命令" />
           <div className="pt-2 text-xs text-muted-foreground">步骤 B：停服正式迁移并自动切换配置</div>
-          <div className="overflow-x-auto"><CopyableText monospace value="sudo systemctl stop yaginx">sudo systemctl stop yaginx</CopyableText></div>
-          <div className="overflow-x-auto"><CopyableText monospace value={LITE_MIGRATE_CMD}>{LITE_MIGRATE_CMD}</CopyableText></div>
-          <div className="overflow-x-auto"><CopyableText monospace value="sudo systemctl start yaginx">sudo systemctl start yaginx</CopyableText></div>
+          <CommandSnippet value="sudo systemctl stop yaginx" label="停止服务命令" />
+          <CommandSnippet value={LITE_MIGRATE_CMD} label="迁移切换命令" />
+          <CommandSnippet value="sudo systemctl start yaginx" label="启动服务命令" />
         </div>
       </SectionCard>
       <SectionCard title="3. 10 秒快速回滚" description="迁移后如遇异常，原 SQLite 配置已自动备份至 /etc/yaginx/config.json.sqlite.bak，原库文件只读保留。">
-        <div className="overflow-x-auto rounded-md border border-border bg-muted/40 p-3">
-          <CopyableText monospace value={LITE_ROLLBACK_CMD}>{LITE_ROLLBACK_CMD}</CopyableText>
+        <div className="rounded-md border border-border bg-muted/40 p-3">
+          <CommandSnippet value={LITE_ROLLBACK_CMD} label="回滚命令" />
         </div>
       </SectionCard>
     </div>

@@ -1,8 +1,10 @@
 import React from "react";
-import { Button, Card, CardContent, CopyableText, Result, StatusBadge } from "@modra/react";
+import { Button, Card, CardContent, Result, StatusBadge } from "@modra/react";
 import { useNavigate } from "react-router-dom";
 import type { SystemFeatures } from "@/api/capabilities";
 import { useCapabilities } from "@/hooks/useCapabilities";
+import { usePublishPageMeta } from "@/layouts/PageMeta";
+import { CommandSnippet } from "@/components/CommandSnippet";
 import Loading from "@/components/Loading";
 
 interface FeatureGateProps {
@@ -23,6 +25,11 @@ export const PostgresRequiredNotice: React.FC<{
   description?: string;
 }> = ({ title, description }) => {
   const navigate = useNavigate();
+  usePublishPageMeta({
+    trail: "SQLITE LITE MODE",
+    title,
+    description: description ?? "该功能仅在 PostgreSQL 完整模式下可用。",
+  });
   return (
     <div className="mx-auto max-w-3xl py-6">
       <Card>
@@ -52,11 +59,9 @@ export const PostgresRequiredNotice: React.FC<{
             <div className="text-xs font-medium text-muted-foreground">
               随时可通过一条命令无损升级到 PostgreSQL 完整模式（保留全部站点、证书、ACME 账户、黑名单与账号会话）：
             </div>
-            <div className="flex flex-col gap-1.5">
+            <div className="flex flex-col gap-2">
               {MIGRATE_COMMANDS.map((cmd) => (
-                <div key={cmd} className="overflow-x-auto">
-                  <CopyableText monospace value={cmd}>{cmd}</CopyableText>
-                </div>
+                <CommandSnippet key={cmd} value={cmd} />
               ))}
             </div>
           </div>

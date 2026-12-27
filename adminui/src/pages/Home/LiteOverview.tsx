@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Badge, Button, Card, CardContent, CopyableText, Spin, StatusBadge } from "@modra/react";
+import { Badge, Button, Card, CardContent, Spin, StatusBadge } from "@modra/react";
 import { useNavigate } from "react-router-dom";
 import {
   getGatewayDiagnosticsOverview,
@@ -8,8 +8,21 @@ import {
 } from "@/api/analytics";
 import { websiteSearch } from "@/api/website";
 import { getACMEOrders } from "@/api/acme";
-import { formatBytes, formatNumber } from "@/utils/formatters";
+import { CommandSnippet } from "@/components/CommandSnippet";
+import { formatNumber } from "@/utils/formatters";
 import { WorkbenchPage, SectionCard } from "@/ui/workbench";
+
+function formatCompactBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let idx = 0;
+  while (value >= 1024 && idx < units.length - 1) {
+    value /= 1024;
+    idx += 1;
+  }
+  return idx === 0 ? `${Math.round(value)} B` : `${value.toFixed(1)} ${units[idx]}`;
+}
 
 interface LiteSummary {
   websites: number;
@@ -88,7 +101,6 @@ export const LiteOverview: React.FC = () => {
       description="单机嵌入式控制面：零外部数据库依赖，完整保留代理路由、ACME 证书、OIDC SSO、IP 黑名单与热重载能力。"
       extra={(
         <div className="flex items-center gap-2">
-          <StatusBadge tone="warning" dot>SQLite Lite Mode</StatusBadge>
           <Button variant="outline" onClick={() => void load()} disabled={loading}>刷新</Button>
           <Button variant="default" onClick={() => navigate("/website/create")}>新建站点</Button>
         </div>
@@ -129,7 +141,7 @@ export const LiteOverview: React.FC = () => {
               <CardContent className="p-4">
                 <div className="text-xs text-muted-foreground">进行中 ACME 订单</div>
                 <div className="mt-1 text-2xl font-semibold tabular-nums">{formatNumber(summary.activeOrders)}</div>
-                <Button variant="link" className="mt-2 h-auto p-0 text-xs" onClick={() => navigate("/access-control/ip-blacklist")}>访问控制 →</Button>
+                <Button variant="link" className="mt-2 h-auto p-0 text-xs" onClick={() => navigate("/systems/acme")}>查看 ACME 订单 →</Button>
               </CardContent>
             </Card>
           </div>
@@ -147,11 +159,11 @@ export const LiteOverview: React.FC = () => {
                 </div>
                 <div>
                   <div className="text-xs text-muted-foreground">Heap 分配内存</div>
-                  <div className="mt-1 font-mono text-lg font-semibold tabular-nums">{formatBytes(runtime.heapAllocBytes)}</div>
+                  <div className="mt-1 font-mono text-lg font-semibold tabular-nums">{formatCompactBytes(runtime.heapAllocBytes)}</div>
                 </div>
                 <div>
                   <div className="text-xs text-muted-foreground">常驻内存 (RSS)</div>
-                  <div className="mt-1 font-mono text-lg font-semibold tabular-nums">{formatBytes(runtime.residentBytes)}</div>
+                  <div className="mt-1 font-mono text-lg font-semibold tabular-nums">{formatCompactBytes(runtime.residentBytes)}</div>
                 </div>
                 <div>
                   <div className="text-xs text-muted-foreground">Goroutines</div>
@@ -167,13 +179,13 @@ export const LiteOverview: React.FC = () => {
               description="Lite 模式关闭了高频请求历史与流量报表入库，以消除 SQLite 写锁竞争。"
             >
               <div className="space-y-3 text-sm text-muted-foreground">
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <div>实时流量、延迟与状态码指标请通过管理端口采集 Prometheus 指标：</div>
-                  <CopyableText monospace value="/metrics">/metrics</CopyableText>
+                  <CommandSnippet value="/metrics" label="Prometheus 指标路径" />
                 </div>
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <div>访问与系统日志已输出至标准输出 / systemd journald：</div>
-                  <CopyableText monospace value="journalctl -u yaginx -f">journalctl -u yaginx -f</CopyableText>
+                  <CommandSnippet value="journalctl -u yaginx -f" label="日志查看命令" />
                 </div>
               </div>
             </SectionCard>

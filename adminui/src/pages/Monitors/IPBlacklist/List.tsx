@@ -108,43 +108,47 @@ const IPBlacklistList: React.FC = () => {
   };
 
   const columns = useMemo<ColumnDef<IIPBlacklistRule, unknown>[]>(() => [
-    { id: "cidr", header: "CIDR", meta: { minWidth: 190 }, cell: ({ row }) => <CopyableText>{row.original.cidr}</CopyableText> },
-    { id: "scope", header: "生效范围", cell: () => <Badge variant="warning">网关</Badge> },
+    { id: "cidr", header: "CIDR", meta: { minWidth: 150 }, cell: ({ row }) => <CopyableText>{row.original.cidr}</CopyableText> },
+    { id: "scope", header: "生效范围", meta: { minWidth: 84 }, cell: () => <Badge variant="warning">网关</Badge> },
     {
       id: "networkType",
       header: "网络类型",
+      meta: { minWidth: 88 },
       cell: ({ row }) => {
         const type = row.original.profile?.network?.type || "unknown";
         return <Badge variant={type === "proxy" ? "warning" : "info"}>{networkTypeText[type] || type}</Badge>;
       }
     },
-    { id: "location", header: "所属/位置", meta: { minWidth: 220 }, cell: ({ row }) => profileLocation(row.original.profile) },
+    { id: "location", header: "所属/位置", meta: { minWidth: 140 }, cell: ({ row }) => profileLocation(row.original.profile) },
     {
       id: "asn",
       header: "ASN / 组织",
-      meta: { minWidth: 230 },
+      meta: { minWidth: 160 },
       cell: ({ row }) => row.original.profile?.asn?.organization || row.original.profile?.network?.organization || "-"
     },
-    { id: "blockedCount", header: "累计拦截", cell: ({ row }) => String(row.original.blockedCount ?? 0) },
+    { id: "blockedCount", header: "累计拦截", meta: { minWidth: 88 }, cell: ({ row }) => String(row.original.blockedCount ?? 0) },
     {
       id: "lastBlockedAt",
       header: "最后拦截",
+      meta: { minWidth: 144 },
       cell: ({ row }) => <span className="whitespace-nowrap"><LocalTime timestamp={row.original.lastBlockedAt} /></span>
     },
     {
       id: "createdAt",
       header: "创建时间",
+      meta: { minWidth: 144 },
       cell: ({ row }) => <span className="whitespace-nowrap"><LocalTime timestamp={row.original.createdAt} /></span>
     },
     {
       id: "status",
       header: "状态",
+      meta: { minWidth: 80 },
       cell: ({ row }) => row.original.isActive ? <Badge variant="destructive">生效中</Badge> : <Badge variant="secondary">已移除</Badge>
     },
     {
       id: "operation",
       header: "操作",
-      meta: { sticky: "end" },
+      meta: { sticky: "end", minWidth: 112 },
       cell: ({ row }) => {
         const record = row.original;
         return (

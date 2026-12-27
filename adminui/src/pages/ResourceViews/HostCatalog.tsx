@@ -77,9 +77,9 @@ const HostCatalog: React.FC = () => {
   };
   const columns: ColumnDef<IResourceHost, unknown>[] = [
     { id: "host", header: "Host", cell: ({ row }) => <Button variant="link" className="h-auto p-0" onClick={() => navigate(`/resource/hosts/view/${encodeURIComponent(row.original.host)}`)}>{row.original.host}</Button> },
-    { id: "status", header: "状态", meta: { minWidth: 116 }, cell: ({ row }) => <SignalTag tone={row.original.managementStatus === "managed" ? "success" : "warning"}>{row.original.managementStatus === "managed" ? "已托管" : "未托管"}</SignalTag> },
-    { id: "websites", header: "关联网站", cell: ({ row }) => row.original.websites.length ? <div className="flex flex-wrap">{row.original.websites.map((website) => <Button key={website.id} variant="link" size="sm" onClick={() => navigate(websiteLinkTarget(String(website.id)))}>{website.name || website.id}</Button>)}</div> : "—" },
-    { id: "certificate", header: "证书", meta: { minWidth: 230 }, cell: ({ row }) => {
+    { id: "status", header: "状态", meta: { minWidth: 96 }, cell: ({ row }) => <SignalTag tone={row.original.managementStatus === "managed" ? "success" : "warning"}>{row.original.managementStatus === "managed" ? "已托管" : "未托管"}</SignalTag> },
+    { id: "websites", header: "关联网站", cell: ({ row }) => row.original.websites.length ? <div className="flex flex-wrap gap-2">{row.original.websites.map((website) => <Button key={website.id} variant="link" size="sm" className="h-auto p-0" onClick={() => navigate(websiteLinkTarget(String(website.id)))}>{website.name || website.id}</Button>)}</div> : "—" },
+    { id: "certificate", header: "证书", meta: { minWidth: 185 }, cell: ({ row }) => {
       const certificate = row.original.certificate;
       if (!certificate) {
         return <Button variant="link" size="sm" className="h-auto p-0 text-muted-foreground" onClick={() => openCertManager(row.original)}>无证书 · 配置</Button>;
@@ -96,7 +96,7 @@ const HostCatalog: React.FC = () => {
         <span className={daysLeft >= 45 ? "text-success" : daysLeft >= 15 ? "text-warning" : "text-destructive"}>{daysLeft >= 0 ? `剩余 ${daysLeft} 天` : `已过期 ${-daysLeft} 天`}</span>
       </button>;
     } },
-    { id: "autoRenew", header: "自动申请", meta: { minWidth: 220 }, cell: ({ row }) => {
+    { id: "autoRenew", header: "自动申请", meta: { minWidth: 175 }, cell: ({ row }) => {
       const auto = row.original.autoRenew;
       if (!auto) return "—";
       const order = auto.latestOrder;
@@ -110,8 +110,8 @@ const HostCatalog: React.FC = () => {
         {order ? <Button variant="link" size="sm" className="h-auto justify-start p-0" onClick={() => navigate(acmeOrdersPath(row.original.host))}>订单 #{order.id} · {ORDER_STATUS_LABELS[order.status] ?? order.status}</Button> : null}
       </div>;
     } },
-    { id: "lastActivity", header: "最近活动", meta: { minWidth: 180 }, cell: ({ row }) => row.original.lastActivity ? <LocalTime timestamp={row.original.lastActivity} /> : "—" },
-    { id: "actions", header: "操作", meta: { minWidth: 128 }, cell: ({ row }) => {
+    { id: "lastActivity", header: "最近活动", meta: { minWidth: 152 }, cell: ({ row }) => row.original.lastActivity ? <LocalTime timestamp={row.original.lastActivity} /> : "—" },
+    { id: "actions", header: "操作", meta: { sticky: "end", minWidth: 108 }, cell: ({ row }) => {
       const bound = row.original.websites.length > 0;
       return <div className="flex items-center gap-3">
         <Button variant="link" size="sm" className="h-auto p-0" onClick={() => openCertManager(row.original)}>证书</Button>
