@@ -16,6 +16,17 @@ const jsonOrNull = (text: string | null) => {
 };
 
 const defaultRoutes = (): Record<string, Handler> => ({
+  'GET /api/system/capabilities': () => ({
+    storageDriver: 'postgres',
+    features: {
+      multiNode: true,
+      analytics: true,
+      requestHistory: true,
+      systemErrors: true,
+      databaseDiagnostics: true,
+      migrateToPostgres: false,
+    },
+  }),
   'GET /api/account/refresh_token': () => fx.loginData,
   'POST /api/account/login': () => fx.loginData,
   'GET /api/account/profile': () => ({ email: 'admin@yaginx.local' }),

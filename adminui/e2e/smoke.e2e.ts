@@ -28,7 +28,7 @@ test.describe('登录', () => {
     await page.getByRole('button', { name: '登录' }).click();
 
     await expect(page).toHaveURL(/#\/$/);
-    await expect(page.getByRole('link', { name: '站点' })).toBeVisible();
+    await expect(page.getByRole('link', { name: '站点管理' })).toBeVisible();
     expect(api.lastWrite('/api/account/login')).toMatchObject({ email: 'admin@yaginx.local', password: 'secret' });
   });
 });
@@ -160,5 +160,30 @@ test.describe('已登录', () => {
     await page.getByRole('row', { name: /Safari/ }).getByRole('button', { name: '退出' }).click();
     await page.getByRole('alertdialog').getByRole('button', { name: '确定' }).click();
     await expect.poll(() => api.lastWrite('/api/account/sessions/s2/revoke')).not.toBeUndefined();
+  });
+
+  test('SQLite 轻量模式：刷新保持 Lite 视图且深链显示 FeatureGate', async ({ page, api }) => {
+    api.override('GET /api/system/capabilities', () => ({
+      storageDriver: 'sqlite',
+      features: {
+        multiNode: false,
+        analytics: false,
+        requestHistory: false,
+        systemErrors: false,
+        databaseDiagnostics: false,
+        migrateToPostgres: true,
+      },
+    }));
+    await page.goto('/#/');
+    await expect(page.getByRole('navigation', { name: '页面路径' })).toContainText('网关概览（SQLite 轻量模式）');
+    await expect(page.getByRole('link', { name: '存储与升级' })).toBeVisible();
+    await expect(page.getByRole('link', { name: '流量分析' })).toHaveCount(0);
+
+    await page.reload();
+    await expect(page.getByRole('navigation', { name: '页面路径' })).toContainText('网关概览（SQLite 轻量模式）');
+
+    await page.goto('/#/monitor/traffic/request-trend');
+    await expect(page.getByRole('navigation', { name: '页面路径' })).toContainText('流量分析');
+    await expect(page.getByText('SQLite 轻量模式', { exact: true })).toBeVisible();
   });
 });
