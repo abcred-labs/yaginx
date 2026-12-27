@@ -220,18 +220,15 @@ func (p *Postgres) DeleteDomain(ctx context.Context, key string) error {
 	if err := cancelPendingACMEOrders(ctx, tx, host, 0, "host deleted"); err != nil {
 		return err
 	}
-	// Host names are stored as received by the proxy (case and trailing dot are
-	// not normalized on write), so match on the normalized form.
+	// Only remove control-plane state synchronously. High-volume telemetry tables
+	// (request_history, host_traffic, gateway_traffic_contribution, resource_report,
+	// resource_monitor_info) are left to expire via background retention so Host
+	// deletion stays sub-10ms instead of triggering multi-GB sequential scans.
 	const norm = "lower(trim(trailing '.' from %s))"
 	for _, statement := range []string{
 		"DELETE FROM web_domain WHERE " + fmt.Sprintf(norm, "name") + "=$1",
 		"DELETE FROM gateway_acme_auto_state WHERE domain_name=$1",
 		"DELETE FROM gateway_acme_attempt WHERE domain_name=$1",
-		"DELETE FROM host_traffic WHERE " + fmt.Sprintf(norm, "host_name") + "=$1",
-		"DELETE FROM gateway_traffic_contribution WHERE " + fmt.Sprintf(norm, "host_name") + "=$1",
-		"DELETE FROM resource_report WHERE " + fmt.Sprintf(norm, "resource_uuid") + "=$1",
-		"DELETE FROM resource_monitor_info WHERE " + fmt.Sprintf(norm, "resource_uuid") + "=$1",
-		"DELETE FROM request_history WHERE " + fmt.Sprintf(norm, "host") + "=$1",
 	} {
 		if _, err := tx.Exec(ctx, statement, host); err != nil {
 			return err

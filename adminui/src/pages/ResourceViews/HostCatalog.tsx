@@ -27,7 +27,7 @@ const HostCatalog: React.FC = () => {
   const websiteLinkTarget = (id: string) => (analyticsEnabled ? websiteViewPath(id) : `/website/${encodeURIComponent(id)}`);
   const deleteWarningCopy = isLiteMode
     ? "将移除该 Host 的配置并取消进行中的证书申请；已签发的证书不会被删除。"
-    : "将移除该 Host 的配置、取消进行中的证书申请，并清除其流量统计与请求记录；已签发的证书不会被删除。";
+    : "将移除该 Host 的配置并取消进行中的证书申请；已签发的证书及历史流量统计与请求记录不会被立即删除（将按保留策略自动过期）。";
   const [host, setHost] = useState("");
   const [status, setStatus] = useState<ResourceCatalogStatus>();
   const [websiteAssociation, setWebsiteAssociation] = useState<ResourceCatalogWebsiteAssociation>();

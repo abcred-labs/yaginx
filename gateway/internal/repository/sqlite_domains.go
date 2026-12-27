@@ -173,16 +173,57 @@ func (s *SQLite) GetDomain(ctx context.Context, key string) (management.DomainLi
 }
 
 func (s *SQLite) DeleteDomain(ctx context.Context, key string) error {
-	id, err := parseID(key)
-	if err != nil {
+	if id, err := parseID(key); err == nil {
+		res, err := s.db.ExecContext(ctx, `DELETE FROM web_domain WHERE id = ?`, id)
+		if err != nil {
+			return err
+		}
+		if affected, _ := res.RowsAffected(); affected == 0 {
+			return management.ErrNotFound
+		}
+		s.notifyMutate()
+		return nil
+	}
+	host := normalizeResourceHost(key)
+	if host == "" {
 		return management.ErrNotFound
 	}
-	res, err := s.db.ExecContext(ctx, `DELETE FROM web_domain WHERE id = ?`, id)
+	websites, err := s.ListWebsites(ctx)
 	if err != nil {
 		return err
 	}
-	if affected, _ := res.RowsAffected(); affected == 0 {
-		return management.ErrNotFound
+	for _, website := range websites {
+		for _, bound := range normalizedWebsiteHosts(website) {
+			if bound == host {
+				return fmt.Errorf("%w: host %s is bound to website %s", management.ErrConflict, host, stringPointerValue(website.Name))
+			}
+		}
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := formatSQLiteTime(time.Now().UTC())
+	if _, err := tx.ExecContext(ctx, `
+UPDATE gateway_certificate_order
+SET status = 'canceled', error_class = 'operator_canceled', error_message = ?,
+    next_attempt_at = NULL, finished_at = ?, updated_at = ?
+WHERE domain_name = ? AND status IN ('pending','locked','authorizing','finalizing','retry_wait')`,
+		"host deleted", now, now, host); err != nil {
+		return err
+	}
+	for _, stmt := range []string{
+		`DELETE FROM web_domain WHERE lower(rtrim(name, '.')) = ?`,
+		`DELETE FROM gateway_acme_auto_state WHERE domain_name = ?`,
+		`DELETE FROM gateway_acme_attempt WHERE domain_name = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt, host); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	s.notifyMutate()
 	return nil
