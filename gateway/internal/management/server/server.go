@@ -20,10 +20,12 @@ import (
 	"yaginx-gateway/internal/management/history"
 	"yaginx-gateway/internal/management/ipblacklist"
 	"yaginx-gateway/internal/management/nodes"
+	"yaginx-gateway/internal/management/oidcauth"
 	"yaginx-gateway/internal/management/settings"
 	"yaginx-gateway/internal/management/systemerrors"
 	"yaginx-gateway/internal/management/webdomain"
 	"yaginx-gateway/internal/management/website"
+	"yaginx-gateway/internal/oidc"
 )
 
 // Store is the core management repository required by every storage mode
@@ -72,6 +74,12 @@ type Options struct {
 	// ACME is optional. A deployment that does not wire one up answers the
 	// console's certificate-request/status operations with 501.
 	ACME webdomain.ACME
+	// OIDCStore / OIDCFlowStore / OIDCClient are optional; when nil, New
+	// asserts Store/FlowStore from Options.Store and falls back to an
+	// in-memory FlowStore (used by SQLite Lite Mode) and default OIDC client.
+	OIDCStore     oidcauth.Store
+	OIDCFlowStore oidc.FlowStore
+	OIDCClient    *oidc.Client
 }
 
 // New builds the management API router.
@@ -118,6 +126,27 @@ func New(options Options) http.Handler {
 		IdleTimeout: options.SessionIdleTimeout, AbsoluteTimeout: options.SessionAbsoluteTimeout,
 		RememberIdle: options.SessionRememberIdle, RememberAbsolute: options.SessionRememberAbsolute,
 	}
+	oidcStore := options.OIDCStore
+	if oidcStore == nil {
+		oidcStore, _ = options.Store.(oidcauth.Store)
+	}
+	oidcFlows := options.OIDCFlowStore
+	if oidcFlows == nil {
+		if fs, ok := options.Store.(oidc.FlowStore); ok {
+			oidcFlows = fs
+		} else {
+			oidcFlows = oidc.NewMemoryFlowStore()
+		}
+	}
+	oidcClient := options.OIDCClient
+	if oidcClient == nil {
+		oidcClient = oidc.NewClient()
+	}
+	oidcHandler := &oidcauth.Handler{
+		Store: oidcStore, Flows: oidcFlows, Client: oidcClient, Keys: keys, BodyMax: options.BodyMax,
+		IdleTimeout: options.SessionIdleTimeout, AbsoluteTimeout: options.SessionAbsoluteTimeout,
+		RememberIdle: options.SessionRememberIdle, RememberAbsolute: options.SessionRememberAbsolute,
+	}
 	websites := &website.Handler{Store: options.Store, BodyMax: options.BodyMax}
 	domains := webdomain.Handler{Store: options.Store, ACME: options.ACME, BodyMax: options.BodyMax}
 	systemSettings := settings.Handler{Store: options.Store, BodyMax: options.BodyMax}
@@ -144,6 +173,7 @@ func New(options Options) http.Handler {
 	r.Use(management.RequestJournal(options.Logger, options.RecordSystemError))
 	r.Route("/api", func(r chi.Router) {
 		accounts.Routes(r)
+		oidcHandler.PublicRoutes(r)
 		// A gateway node calls these two before it holds any console
 		// credential, so they sit outside the bearer-guarded group.
 		fleet.PublicRoutes(r)
@@ -153,6 +183,7 @@ func New(options Options) http.Handler {
 				management.OK(w, capabilities)
 			})
 			accounts.AuthenticatedRoutes(r)
+			oidcHandler.AuthenticatedRoutes(r)
 			websites.Routes(r)
 			domains.Routes(r)
 			systemSettings.Routes(r)

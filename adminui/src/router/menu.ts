@@ -62,6 +62,11 @@ export const menus: IMenuLink[] = [
         icon: "MailOutlined",
       },
       {
+        path: "/systems/oidc",
+        title: "单点登录",
+        icon: "SafetyCertificateOutlined",
+      },
+      {
         path: "/systems/integrations",
         title: "API 集成",
         icon: "ApiOutlined",

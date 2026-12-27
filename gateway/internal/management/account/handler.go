@@ -154,8 +154,8 @@ func (h Handler) Login(w http.ResponseWriter, r *http.Request) {
 		management.Fail(w, http.StatusServiceUnavailable, "authentication unavailable")
 		return
 	}
-	management.SetTokenCookie(w, token, issued, keys.Session)
-	management.SetRefreshCookie(w, sessionID, secret, issued.Add(idleTTL))
+	management.SetTokenCookieForRequest(w, r, token, issued, keys.Session)
+	management.SetRefreshCookieForRequest(w, r, sessionID, secret, issued.Add(idleTTL))
 	management.OK(w, management.LoginResult{Token: token, ExpiresIn: int(keys.Session.Seconds()), Name: acct.Email, UserID: acct.Email})
 }
 
@@ -167,7 +167,7 @@ func (h Handler) Login(w http.ResponseWriter, r *http.Request) {
 func (h Handler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 	sessionID, oldSecret, ok := management.ParseRefreshCookie(r)
 	if !ok {
-		management.ClearAuthCookies(w)
+		management.ClearAuthCookiesForRequest(w, r)
 		management.Fail(w, http.StatusUnauthorized, "missing or invalid refresh session")
 		return
 	}
@@ -184,7 +184,7 @@ func (h Handler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 	// refreshing.
 	accountID, email, remembered, err := h.Store.RotateAccountSession(r.Context(), sessionID, oldHash, newHash, h.idleTTL(false), h.idleTTL(true))
 	if err != nil {
-		management.ClearAuthCookies(w)
+		management.ClearAuthCookiesForRequest(w, r)
 		management.Fail(w, http.StatusUnauthorized, "missing or invalid refresh session")
 		return
 	}
@@ -196,8 +196,8 @@ func (h Handler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 		management.Fail(w, http.StatusServiceUnavailable, "authentication unavailable")
 		return
 	}
-	management.SetTokenCookie(w, token, issued, keys.Session)
-	management.SetRefreshCookie(w, sessionID, newSecret, issued.Add(h.idleTTL(remembered)))
+	management.SetTokenCookieForRequest(w, r, token, issued, keys.Session)
+	management.SetRefreshCookieForRequest(w, r, sessionID, newSecret, issued.Add(h.idleTTL(remembered)))
 	management.OK(w, management.LoginResult{Token: token, ExpiresIn: int(keys.Session.Seconds()), Name: email, UserID: email})
 }
 
@@ -209,7 +209,7 @@ func (h Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	if sessionID, secret, ok := management.ParseRefreshCookie(r); ok {
 		_ = h.Store.RevokeAccountSessionByToken(r.Context(), sessionID, hashSecret(secret))
 	}
-	management.ClearAuthCookies(w)
+	management.ClearAuthCookiesForRequest(w, r)
 	management.OK(w, management.EmptyResponse{})
 }
 

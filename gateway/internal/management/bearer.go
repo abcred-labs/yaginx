@@ -3,7 +3,9 @@ package management
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -55,14 +57,50 @@ func LegacyAuthorizationError(path string) string {
 	return "地址http://127.0.0.1:18080/yaginx_console" + path + "授权认证失败, 请检查Authorization并传入有效的认证信息"
 }
 
+// IsHTTPSRequest reports whether auth cookies for this request should carry the
+// Secure attribute. It defaults to true (secure by default), and only relaxes
+// Secure to false for direct plain-HTTP requests addressed to a loopback or
+// RFC1918/ULA private IP (such as a VPN/LAN management listener like
+// http://10.x.x.x:9090) when no trusted proxy asserts X-Forwarded-Proto: https.
+func IsHTTPSRequest(r *http.Request) bool {
+	if r == nil {
+		return true
+	}
+	if r.TLS != nil {
+		return true
+	}
+	proto := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])
+	if strings.EqualFold(proto, "https") {
+		return true
+	}
+	reqHost := strings.TrimSpace(r.Host)
+	if h, _, err := net.SplitHostPort(reqHost); err == nil {
+		reqHost = h
+	}
+	reqHost = strings.Trim(reqHost, "[]")
+	if addr, err := netip.ParseAddr(reqHost); err == nil {
+		addr = addr.Unmap()
+		if addr.IsLoopback() || addr.IsPrivate() {
+			return false
+		}
+	}
+	return true
+}
+
 // SetTokenCookie mirrors the issued bearer token into the session cookie the
 // console reads on a full page load.
 func SetTokenCookie(w http.ResponseWriter, token string, issued time.Time, session time.Duration) {
+	SetTokenCookieForRequest(w, nil, token, issued, session)
+}
+
+// SetTokenCookieForRequest sets yaginx-token with Secure matching the request's
+// transport so plain HTTP LAN management listeners (e.g. VPN IPs) retain cookies.
+func SetTokenCookieForRequest(w http.ResponseWriter, r *http.Request, token string, issued time.Time, session time.Duration) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     "yaginx-token",
 		Value:    token,
 		Path:     "/",
-		Secure:   true,
+		Secure:   IsHTTPSRequest(r),
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Expires:  issued.Add(session),
@@ -75,11 +113,17 @@ func SetTokenCookie(w http.ResponseWriter, token string, issued time.Time, sessi
 // ever persisted server-side; the cookie value itself is the only copy of the
 // plaintext secret.
 func SetRefreshCookie(w http.ResponseWriter, sessionID int64, secret string, expires time.Time) {
+	SetRefreshCookieForRequest(w, nil, sessionID, secret, expires)
+}
+
+// SetRefreshCookieForRequest sets yaginx-refresh with Secure matching the
+// request's transport.
+func SetRefreshCookieForRequest(w http.ResponseWriter, r *http.Request, sessionID int64, secret string, expires time.Time) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     RefreshCookieName,
 		Value:    fmt.Sprintf("%d.%s", sessionID, secret),
 		Path:     RefreshCookiePath,
-		Secure:   true,
+		Secure:   IsHTTPSRequest(r),
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Expires:  expires,
@@ -109,12 +153,19 @@ func ParseRefreshCookie(r *http.Request) (sessionID int64, secret string, ok boo
 // Used on logout and whenever a refresh attempt fails, so a stale cookie does
 // not keep re-triggering failed refreshes.
 func ClearAuthCookies(w http.ResponseWriter) {
+	ClearAuthCookiesForRequest(w, nil)
+}
+
+// ClearAuthCookiesForRequest expires auth cookies matching the request's
+// transport Secure attribute.
+func ClearAuthCookiesForRequest(w http.ResponseWriter, r *http.Request) {
+	secure := IsHTTPSRequest(r)
 	http.SetCookie(w, &http.Cookie{
-		Name: "yaginx-token", Value: "", Path: "/", Secure: true, HttpOnly: true,
+		Name: "yaginx-token", Value: "", Path: "/", Secure: secure, HttpOnly: true,
 		SameSite: http.SameSiteLaxMode, Expires: time.Unix(0, 0), MaxAge: -1,
 	})
 	http.SetCookie(w, &http.Cookie{
-		Name: RefreshCookieName, Value: "", Path: RefreshCookiePath, Secure: true, HttpOnly: true,
+		Name: RefreshCookieName, Value: "", Path: RefreshCookiePath, Secure: secure, HttpOnly: true,
 		SameSite: http.SameSiteLaxMode, Expires: time.Unix(0, 0), MaxAge: -1,
 	})
 }

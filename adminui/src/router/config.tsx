@@ -123,6 +123,10 @@ const layouts: IRouteConfig[] = [
             title: '通知',
             element: React.lazy(async () => await import('@/pages/System/NotificationSettings')),
           },{
+            routePath: 'systems/oidc',
+            title: '单点登录',
+            element: React.lazy(async () => await import('@/pages/System/OIDCSettings')),
+          },{
             routePath: 'systems/integrations',
             title: 'API 集成',
             element: React.lazy(async () => await import('@/pages/System/Credentials')),

@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"yaginx-gateway/internal/management"
+	"yaginx-gateway/internal/oidc"
 )
 
 func (s *SQLite) Login(ctx context.Context, email, password string) (management.Account, error) {
@@ -27,6 +28,9 @@ func (s *SQLite) Login(ctx context.Context, email, password string) (management.
 	}
 	if err != nil {
 		return management.Account{}, err
+	}
+	if hash.Valid && strings.HasPrefix(hash.String, oidc.ManagedPasswordHashSentinel) {
+		return management.Account{}, fmt.Errorf("%w: password verification failed", management.ErrNotFound)
 	}
 	if hash.Valid && hash.String != "" && salt.Valid && salt.String != "" {
 		expected := passwordHash(password, salt.String)
@@ -137,8 +141,9 @@ func (s *SQLite) StartPasswordRecovery(ctx context.Context, email string) (manag
 	email = strings.TrimSpace(email)
 	var accountID int64
 	var storedEmail string
-	err := s.db.QueryRowContext(ctx, `SELECT id, COALESCE(email, '') FROM account WHERE lower(email) = lower(?) LIMIT 1`, email).Scan(&accountID, &storedEmail)
-	if errors.Is(err, sql.ErrNoRows) {
+	var hash sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT id, COALESCE(email, ''), password_hash FROM account WHERE lower(email) = lower(?) ORDER BY id ASC LIMIT 1`, email).Scan(&accountID, &storedEmail, &hash)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && hash.Valid && strings.HasPrefix(hash.String, oidc.ManagedPasswordHashSentinel)) {
 		return management.PasswordRecoveryStartResponse{}, management.ErrNotFound
 	}
 	if err != nil {

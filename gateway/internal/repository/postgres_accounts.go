@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 	"yaginx-gateway/internal/management"
+	"yaginx-gateway/internal/oidc"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -31,12 +32,15 @@ func (p *Postgres) Login(ctx context.Context, email, password string) (managemen
 		return a, err
 	}
 	if hash != nil && *hash != "" {
+		if strings.HasPrefix(*hash, oidc.ManagedPasswordHashSentinel) {
+			return a, fmt.Errorf("%w: password verification failed", management.ErrNotFound)
+		}
 		if salt == nil || subtle.ConstantTimeCompare([]byte(*hash), []byte(passwordHash(password, *salt))) != 1 {
 			return a, fmt.Errorf("%w: password verification failed", management.ErrNotFound)
 		}
 		return a, nil
 	}
-	if legacy == nil || *legacy != password {
+	if legacy == nil || subtle.ConstantTimeCompare([]byte(*legacy), []byte(password)) != 1 {
 		return a, fmt.Errorf("%w: password verification failed", management.ErrNotFound)
 	}
 	// Match the retained .NET first-login migration: verify the legacy value
@@ -202,8 +206,9 @@ func (p *Postgres) StartPasswordRecovery(ctx context.Context, email string) (man
 	masked := maskEmail(email)
 	var accountID int64
 	var accountEmail string
-	err := p.pool.QueryRow(ctx, "SELECT id,email FROM account WHERE lower(email)=lower($1)", email).Scan(&accountID, &accountEmail)
-	if errors.Is(err, pgx.ErrNoRows) {
+	var hash *string
+	err := p.pool.QueryRow(ctx, "SELECT id,email,password_hash FROM account WHERE lower(email)=lower($1) ORDER BY id ASC LIMIT 1", email).Scan(&accountID, &accountEmail, &hash)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && hash != nil && strings.HasPrefix(*hash, oidc.ManagedPasswordHashSentinel)) {
 		return management.PasswordRecoveryStartResponse{RecoveryID: recoveryID, MaskedEmail: masked}, nil
 	}
 	if err != nil {

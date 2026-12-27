@@ -761,6 +761,118 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/account/auth_methods": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["accountAuthMethods"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/account/oidc/device/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["oidcDeviceStart"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/account/oidc/device/poll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["oidcDevicePoll"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/account/oidc/authorize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["oidcAuthorize"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/account/oidc/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["oidcCallback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/system_setting/oidc": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["oidcSettingsGet"];
+        put?: never;
+        post: operations["oidcSettingsUpsert"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/system_setting/oidc/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["oidcSettingsTest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/system_setting/smtp": {
         parameters: {
             query?: never;
@@ -2511,6 +2623,121 @@ export interface components {
         NodeSummaryEnvelope: components["schemas"]["EnvelopeBase"] & {
             data: components["schemas"]["NodeSummary"];
         };
+        AuthMethodProvider: {
+            id: string;
+            providerName: string;
+            preset?: string;
+            modes: string[];
+        };
+        AuthMethodsResponse: {
+            passwordEnabled: boolean;
+            hidePasswordLogin: boolean;
+            providers: components["schemas"]["AuthMethodProvider"][];
+        };
+        AuthMethodsEnvelope: components["schemas"]["EnvelopeBase"] & {
+            data: components["schemas"]["AuthMethodsResponse"];
+        };
+        OIDCDeviceStartRequest: {
+            providerId: string;
+            remember?: boolean;
+        };
+        OIDCDeviceStartResponse: {
+            pollId: string;
+            providerId: string;
+            providerName: string;
+            userCode: string;
+            verificationUri: string;
+            verificationUriComplete?: string;
+            expiresIn: number;
+            interval: number;
+        };
+        OIDCDeviceStartEnvelope: components["schemas"]["EnvelopeBase"] & {
+            data: components["schemas"]["OIDCDeviceStartResponse"];
+        };
+        OIDCDevicePollRequest: {
+            pollId: string;
+        };
+        OIDCDevicePollResponse: {
+            /** @enum {string} */
+            status: "pending" | "authenticated";
+            interval?: number;
+            login?: components["schemas"]["LoginResult"];
+        };
+        OIDCDevicePollEnvelope: components["schemas"]["EnvelopeBase"] & {
+            data: components["schemas"]["OIDCDevicePollResponse"];
+        };
+        OIDCAuthorizeRequest: {
+            providerId: string;
+            redirect?: string;
+            remember?: boolean;
+        };
+        OIDCAuthorizeResponse: {
+            authorizationUrl: string;
+        };
+        OIDCAuthorizeEnvelope: components["schemas"]["EnvelopeBase"] & {
+            data: components["schemas"]["OIDCAuthorizeResponse"];
+        };
+        OIDCProviderView: {
+            id: string;
+            preset?: string;
+            enabled: boolean;
+            providerName: string;
+            issuer: string;
+            clientId: string;
+            hasClientSecret: boolean;
+            scopes: string[];
+            loginMode: string;
+            effectiveModes: string[];
+            publicBaseUrl?: string;
+            callbackUrl?: string;
+            allowPrivateNetwork: boolean;
+            accessPolicy: string;
+            allowedEmails: string[];
+            allowedRoles: string[];
+        };
+        OIDCSettingsView: {
+            hidePasswordLogin: boolean;
+            providers: components["schemas"]["OIDCProviderView"][];
+        };
+        OIDCSettingsEnvelope: components["schemas"]["EnvelopeBase"] & {
+            data: components["schemas"]["OIDCSettingsView"];
+        };
+        OIDCProviderUpsert: {
+            id: string;
+            preset?: string;
+            enabled: boolean;
+            providerName: string;
+            issuer: string;
+            clientId: string;
+            clientSecret?: string;
+            clearClientSecret?: boolean;
+            scopes: string[];
+            loginMode: string;
+            publicBaseUrl?: string;
+            allowPrivateNetwork: boolean;
+            accessPolicy: string;
+            allowedEmails: string[];
+            allowedRoles: string[];
+        };
+        OIDCSettingsUpsertRequest: {
+            hidePasswordLogin: boolean;
+            providers: components["schemas"]["OIDCProviderUpsert"][];
+        };
+        OIDCTestRequest: {
+            issuer: string;
+            allowPrivateNetwork?: boolean;
+        };
+        OIDCTestResult: {
+            issuer: string;
+            supportsDeviceFlow: boolean;
+            supportsAuthCode: boolean;
+            hasUserInfo: boolean;
+            supportsRfc9207Iss: boolean;
+            scopesSupported: string[];
+        };
+        OIDCTestEnvelope: components["schemas"]["EnvelopeBase"] & {
+            data: components["schemas"]["OIDCTestResult"];
+        };
     };
     responses: {
         /** @description Required query parameters are missing or unsupported. */
@@ -3931,6 +4158,200 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             500: components["responses"]["InternalError"];
+        };
+    };
+    accountAuthMethods: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Public login methods and enabled OIDC providers. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthMethodsEnvelope"];
+                };
+            };
+        };
+    };
+    oidcDeviceStart: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OIDCDeviceStartRequest"];
+            };
+        };
+        responses: {
+            /** @description RFC 8628 device authorization session started. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OIDCDeviceStartEnvelope"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+        };
+    };
+    oidcDevicePoll: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OIDCDevicePollRequest"];
+            };
+        };
+        responses: {
+            /** @description Device authorization poll status or issued console session. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OIDCDevicePollEnvelope"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    oidcAuthorize: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OIDCAuthorizeRequest"];
+            };
+        };
+        responses: {
+            /** @description Authorization Code + PKCE redirect URL. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OIDCAuthorizeEnvelope"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+        };
+    };
+    oidcCallback: {
+        parameters: {
+            query?: {
+                code?: string;
+                state?: string;
+                iss?: string;
+                error?: string;
+                error_description?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redirects to /login?sso=complete or /login?sso_error=... */
+            302: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    oidcSettingsGet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Multi-provider OIDC settings (client secrets masked). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OIDCSettingsEnvelope"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    oidcSettingsUpsert: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OIDCSettingsUpsertRequest"];
+            };
+        };
+        responses: {
+            /** @description Saved multi-provider OIDC settings (client secrets masked). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OIDCSettingsEnvelope"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    oidcSettingsTest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OIDCTestRequest"];
+            };
+        };
+        responses: {
+            /** @description Live OIDC Discovery probe result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OIDCTestEnvelope"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
         };
     };
     smtpGet: {

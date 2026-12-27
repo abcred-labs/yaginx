@@ -23,6 +23,7 @@ import (
 
 	"yaginx-gateway/internal/config"
 	"yaginx-gateway/internal/database"
+	"yaginx-gateway/internal/oidc"
 	"yaginx-gateway/internal/repository"
 )
 
@@ -94,29 +95,44 @@ func (a *setupAuth) consume() {
 	a.mu.Unlock()
 }
 
+type setupOIDCRequest struct {
+	Enabled             bool   `json:"enabled"`
+	Preset              string `json:"preset"`
+	ProviderName        string `json:"providerName"`
+	Issuer              string `json:"issuer"`
+	ClientID            string `json:"clientId"`
+	ClientSecret        string `json:"clientSecret"`
+	LoginMode           string `json:"loginMode"`
+	PublicBaseURL       string `json:"publicBaseUrl"`
+	AllowedEmails       string `json:"allowedEmails"`
+	AllowedRoles        string `json:"allowedRoles"`
+	AllowPrivateNetwork bool   `json:"allowPrivateNetwork"`
+}
+
 type setupRequest struct {
-	StorageDriver        string `json:"storageDriver"`
-	SQLitePath           string `json:"sqlitePath"`
-	Host                 string `json:"host"`
-	Port                 int    `json:"port"`
-	Database             string `json:"database"`
-	Username             string `json:"username"`
-	Password             string `json:"password"`
-	SSLMode              string `json:"sslMode"`
-	BindAddress          string `json:"bindAddress"`
-	ManagementPort       int    `json:"managementPort"`
-	HTTPPort             int    `json:"httpPort"`
-	ProxyHTTPPort        int    `json:"proxyHttpPort"`
-	HTTPSPort            int    `json:"httpsPort"`
-	ProxyHTTPSPort       int    `json:"proxyHttpsPort"`
-	HTTP3Enabled         *bool  `json:"http3Enabled"`
-	ACMEEnabled          *bool  `json:"acmeEnabled"`
-	ACMEEmail            string `json:"acmeEmail"`
-	AdminEmail           string `json:"adminEmail"`
-	AdminPassword        string `json:"adminPassword"`
-	AdminPasswordConfirm string `json:"adminPasswordConfirm"`
-	Action               string `json:"action"`
-	Confirm              bool   `json:"confirm"`
+	StorageDriver        string            `json:"storageDriver"`
+	SQLitePath           string            `json:"sqlitePath"`
+	Host                 string            `json:"host"`
+	Port                 int               `json:"port"`
+	Database             string            `json:"database"`
+	Username             string            `json:"username"`
+	Password             string            `json:"password"`
+	SSLMode              string            `json:"sslMode"`
+	BindAddress          string            `json:"bindAddress"`
+	ManagementPort       int               `json:"managementPort"`
+	HTTPPort             int               `json:"httpPort"`
+	ProxyHTTPPort        int               `json:"proxyHttpPort"`
+	HTTPSPort            int               `json:"httpsPort"`
+	ProxyHTTPSPort       int               `json:"proxyHttpsPort"`
+	HTTP3Enabled         *bool             `json:"http3Enabled"`
+	ACMEEnabled          *bool             `json:"acmeEnabled"`
+	ACMEEmail            string            `json:"acmeEmail"`
+	AdminEmail           string            `json:"adminEmail"`
+	AdminPassword        string            `json:"adminPassword"`
+	AdminPasswordConfirm string            `json:"adminPasswordConfirm"`
+	OIDC                 *setupOIDCRequest `json:"oidc,omitempty"`
+	Action               string            `json:"action"`
+	Confirm              bool              `json:"confirm"`
 }
 
 type setupResponse struct {
@@ -228,6 +244,32 @@ func setupHandlerWithApply(configPath, reason string, auth *setupAuth, apply fun
 			return
 		}
 		writeSetupJSON(w, http.StatusOK, setupResponse{OK: true, Message: "all configured listener ports are available"})
+	})
+	mux.HandleFunc("/api/setup/oidc/test", func(w http.ResponseWriter, r *http.Request) {
+		if !authorizeSetup(w, r, auth) {
+			return
+		}
+		request, err := decodeSetupRequest(r)
+		if err != nil {
+			writeSetupError(w, http.StatusBadRequest, err)
+			return
+		}
+		if request.OIDC == nil || strings.TrimSpace(request.OIDC.Issuer) == "" {
+			writeSetupError(w, http.StatusBadRequest, fmt.Errorf("OIDC issuer URL is required"))
+			return
+		}
+		res, err := oidc.NewClient().TestProvider(r.Context(), oidc.ProviderConfig{
+			Issuer:              request.OIDC.Issuer,
+			AllowPrivateNetwork: request.OIDC.AllowPrivateNetwork,
+		})
+		if err != nil {
+			writeSetupError(w, http.StatusBadRequest, safeSetupError(err, request))
+			return
+		}
+		writeSetupJSON(w, http.StatusOK, setupResponse{
+			OK:      true,
+			Message: fmt.Sprintf("OIDC discovery ok: %s (deviceFlow=%v, authCode=%v)", res.Issuer, res.SupportsDeviceFlow, res.SupportsAuthCode),
+		})
 	})
 	mux.HandleFunc("/api/setup/apply", func(w http.ResponseWriter, r *http.Request) {
 		// Serialize schema changes and recheck authorization after waiting, so
@@ -575,6 +617,10 @@ func applySetupDatabase(ctx context.Context, configPath string, request setupReq
 	if err := applySetupOptions(values, request); err != nil {
 		return err
 	}
+	oidcSettings, hasOIDC, err := buildSetupOIDCSettings(request)
+	if err != nil {
+		return safeSetupError(err, request)
+	}
 	{
 		poolOptions, err := runtimePoolOptions(config.RuntimeDocument{Values: values})
 		if err != nil {
@@ -592,6 +638,9 @@ func applySetupDatabase(ctx context.Context, configPath string, request setupReq
 				return fmt.Errorf("administrator email and password are required for the first account")
 			}
 			err = store.CreateInitialAccount(ctx, request.AdminEmail, request.AdminPassword)
+		}
+		if err == nil && hasOIDC {
+			err = store.SetOIDCSettings(ctx, oidcSettings)
 		}
 		pool.Close()
 		if err != nil {
@@ -641,7 +690,69 @@ func safeSetupError(err error, request setupRequest) error {
 	if request.AdminPassword != "" {
 		message = strings.ReplaceAll(message, request.AdminPassword, "[administrator-password]")
 	}
+	if request.OIDC != nil && request.OIDC.ClientSecret != "" {
+		message = strings.ReplaceAll(message, request.OIDC.ClientSecret, "[oidc-client-secret]")
+	}
 	return fmt.Errorf("%s", message)
+}
+
+func buildSetupOIDCSettings(request setupRequest) (oidc.Settings, bool, error) {
+	if request.OIDC == nil || !request.OIDC.Enabled {
+		return oidc.Settings{}, false, nil
+	}
+	preset := strings.ToLower(strings.TrimSpace(request.OIDC.Preset))
+	if preset == "" {
+		preset = oidc.PresetFeinianIDS
+	}
+	emails := splitCSV(request.OIDC.AllowedEmails)
+	roles := splitCSV(request.OIDC.AllowedRoles)
+	if len(emails) == 0 && len(roles) == 0 && strings.TrimSpace(request.AdminEmail) != "" {
+		emails = []string{strings.TrimSpace(request.AdminEmail)}
+	}
+
+	settings := oidc.DefaultSettings()
+	if preset == oidc.PresetFeinianIDS {
+		p := oidc.DefaultFeinianIDSProvider()
+		p.Enabled = true
+		if name := strings.TrimSpace(request.OIDC.ProviderName); name != "" {
+			p.ProviderName = name
+		}
+		if iss := strings.TrimSpace(request.OIDC.Issuer); iss != "" {
+			p.Issuer = iss
+		}
+		p.ClientID = strings.TrimSpace(request.OIDC.ClientID)
+		p.ClientSecret = strings.TrimSpace(request.OIDC.ClientSecret)
+		if mode := strings.TrimSpace(request.OIDC.LoginMode); mode != "" {
+			p.LoginMode = mode
+		}
+		p.PublicBaseURL = strings.TrimSpace(request.OIDC.PublicBaseURL)
+		p.AllowPrivateNetwork = request.OIDC.AllowPrivateNetwork
+		p.AllowedEmails = emails
+		p.AllowedRoles = roles
+		settings.Providers = []oidc.ProviderConfig{p}
+	} else {
+		custom := oidc.DefaultCustomProvider("custom-sso")
+		custom.Enabled = true
+		if name := strings.TrimSpace(request.OIDC.ProviderName); name != "" {
+			custom.ProviderName = name
+		}
+		custom.Issuer = strings.TrimSpace(request.OIDC.Issuer)
+		custom.ClientID = strings.TrimSpace(request.OIDC.ClientID)
+		custom.ClientSecret = strings.TrimSpace(request.OIDC.ClientSecret)
+		if mode := strings.TrimSpace(request.OIDC.LoginMode); mode != "" {
+			custom.LoginMode = mode
+		}
+		custom.PublicBaseURL = strings.TrimSpace(request.OIDC.PublicBaseURL)
+		custom.AllowPrivateNetwork = request.OIDC.AllowPrivateNetwork
+		custom.AllowedEmails = emails
+		custom.AllowedRoles = roles
+		settings.Providers = append(settings.Providers, custom)
+	}
+	normalized, err := oidc.NormalizeAndValidateSettings(settings, false)
+	if err != nil {
+		return oidc.Settings{}, false, err
+	}
+	return normalized, true, nil
 }
 
 func applySetupSQLite(ctx context.Context, configPath string, request setupRequest) error {
@@ -668,6 +779,10 @@ func applySetupSQLite(ctx context.Context, configPath string, request setupReque
 	if err := applySetupOptions(values, request); err != nil {
 		return err
 	}
+	oidcSettings, hasOIDC, err := buildSetupOIDCSettings(request)
+	if err != nil {
+		return safeSetupError(err, request)
+	}
 	db, err := database.OpenSQLite(ctx, request.SQLitePath)
 	if err != nil {
 		return err
@@ -680,6 +795,9 @@ func applySetupSQLite(ctx context.Context, configPath string, request setupReque
 			return fmt.Errorf("administrator email and password are required for the first account")
 		}
 		err = store.CreateInitialAccount(ctx, request.AdminEmail, request.AdminPassword)
+	}
+	if err == nil && hasOIDC {
+		err = store.SetOIDCSettings(ctx, oidcSettings)
 	}
 	_ = db.Close()
 	if err != nil {

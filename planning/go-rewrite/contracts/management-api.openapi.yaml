@@ -950,6 +950,136 @@ paths:
               schema: { $ref: '#/components/schemas/DiagnosticsOverviewEnvelope' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /api/account/auth_methods:
+    get:
+      tags: [account]
+      operationId: accountAuthMethods
+      x-go-handler: internal/management/oidcauth.Handler.AuthMethods
+      security: []
+      responses:
+        '200':
+          description: Public login methods and enabled OIDC providers.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthMethodsEnvelope' }
+  /api/account/oidc/device/start:
+    post:
+      tags: [account]
+      operationId: oidcDeviceStart
+      x-go-handler: internal/management/oidcauth.Handler.DeviceStart
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OIDCDeviceStartRequest' }
+      responses:
+        '200':
+          description: RFC 8628 device authorization session started.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OIDCDeviceStartEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /api/account/oidc/device/poll:
+    post:
+      tags: [account]
+      operationId: oidcDevicePoll
+      x-go-handler: internal/management/oidcauth.Handler.DevicePoll
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OIDCDevicePollRequest' }
+      responses:
+        '200':
+          description: Device authorization poll status or issued console session.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OIDCDevicePollEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/account/oidc/authorize:
+    post:
+      tags: [account]
+      operationId: oidcAuthorize
+      x-go-handler: internal/management/oidcauth.Handler.Authorize
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OIDCAuthorizeRequest' }
+      responses:
+        '200':
+          description: Authorization Code + PKCE redirect URL.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OIDCAuthorizeEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /api/account/oidc/callback:
+    get:
+      tags: [account]
+      operationId: oidcCallback
+      x-go-handler: internal/management/oidcauth.Handler.Callback
+      security: []
+      parameters:
+        - { name: code, in: query, schema: { type: string } }
+        - { name: state, in: query, schema: { type: string } }
+        - { name: iss, in: query, schema: { type: string } }
+        - { name: error, in: query, schema: { type: string } }
+        - { name: error_description, in: query, schema: { type: string } }
+      responses:
+        '302':
+          description: Redirects to /login?sso=complete or /login?sso_error=...
+  /api/system_setting/oidc:
+    get:
+      tags: [system_setting]
+      operationId: oidcSettingsGet
+      x-go-handler: internal/management/oidcauth.Handler.GetSettings
+      responses:
+        '200':
+          description: Multi-provider OIDC settings (client secrets masked).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OIDCSettingsEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [system_setting]
+      operationId: oidcSettingsUpsert
+      x-go-handler: internal/management/oidcauth.Handler.SaveSettings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OIDCSettingsUpsertRequest' }
+      responses:
+        '200':
+          description: Saved multi-provider OIDC settings (client secrets masked).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OIDCSettingsEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/system_setting/oidc/test:
+    post:
+      tags: [system_setting]
+      operationId: oidcSettingsTest
+      x-go-handler: internal/management/oidcauth.Handler.TestSettings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OIDCTestRequest' }
+      responses:
+        '200':
+          description: Live OIDC Discovery probe result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OIDCTestEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
   /api/system_setting/smtp:
     get:
       tags: [system_setting]
@@ -3330,3 +3460,154 @@ components:
         observedRestartGeneration: { type: integer, format: int64 }
     NodeSummaryEnvelope:
       allOf: [{ $ref: '#/components/schemas/EnvelopeBase' }, { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/NodeSummary' } } }]
+
+    AuthMethodProvider:
+      type: object
+      additionalProperties: false
+      required: [id, providerName, modes]
+      properties:
+        id: { type: string }
+        providerName: { type: string }
+        preset: { type: string }
+        modes: { type: array, items: { type: string } }
+    AuthMethodsResponse:
+      type: object
+      additionalProperties: false
+      required: [passwordEnabled, hidePasswordLogin, providers]
+      properties:
+        passwordEnabled: { type: boolean }
+        hidePasswordLogin: { type: boolean }
+        providers: { type: array, items: { $ref: '#/components/schemas/AuthMethodProvider' } }
+    AuthMethodsEnvelope:
+      allOf: [{ $ref: '#/components/schemas/EnvelopeBase' }, { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/AuthMethodsResponse' } } }]
+    OIDCDeviceStartRequest:
+      type: object
+      additionalProperties: false
+      required: [providerId]
+      properties:
+        providerId: { type: string }
+        remember: { type: boolean }
+    OIDCDeviceStartResponse:
+      type: object
+      additionalProperties: false
+      required: [pollId, providerId, providerName, userCode, verificationUri, expiresIn, interval]
+      properties:
+        pollId: { type: string }
+        providerId: { type: string }
+        providerName: { type: string }
+        userCode: { type: string }
+        verificationUri: { type: string }
+        verificationUriComplete: { type: string }
+        expiresIn: { type: integer }
+        interval: { type: integer }
+    OIDCDeviceStartEnvelope:
+      allOf: [{ $ref: '#/components/schemas/EnvelopeBase' }, { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/OIDCDeviceStartResponse' } } }]
+    OIDCDevicePollRequest:
+      type: object
+      additionalProperties: false
+      required: [pollId]
+      properties:
+        pollId: { type: string }
+    OIDCDevicePollResponse:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { type: string, enum: [pending, authenticated] }
+        interval: { type: integer }
+        login: { $ref: '#/components/schemas/LoginResult' }
+    OIDCDevicePollEnvelope:
+      allOf: [{ $ref: '#/components/schemas/EnvelopeBase' }, { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/OIDCDevicePollResponse' } } }]
+    OIDCAuthorizeRequest:
+      type: object
+      additionalProperties: false
+      required: [providerId]
+      properties:
+        providerId: { type: string }
+        redirect: { type: string }
+        remember: { type: boolean }
+    OIDCAuthorizeResponse:
+      type: object
+      additionalProperties: false
+      required: [authorizationUrl]
+      properties:
+        authorizationUrl: { type: string }
+    OIDCAuthorizeEnvelope:
+      allOf: [{ $ref: '#/components/schemas/EnvelopeBase' }, { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/OIDCAuthorizeResponse' } } }]
+    OIDCProviderView:
+      type: object
+      additionalProperties: false
+      required: [id, enabled, providerName, issuer, clientId, hasClientSecret, scopes, loginMode, effectiveModes, allowPrivateNetwork, accessPolicy, allowedEmails, allowedRoles]
+      properties:
+        id: { type: string }
+        preset: { type: string }
+        enabled: { type: boolean }
+        providerName: { type: string }
+        issuer: { type: string }
+        clientId: { type: string }
+        hasClientSecret: { type: boolean }
+        scopes: { type: array, items: { type: string } }
+        loginMode: { type: string }
+        effectiveModes: { type: array, items: { type: string } }
+        publicBaseUrl: { type: string }
+        callbackUrl: { type: string }
+        allowPrivateNetwork: { type: boolean }
+        accessPolicy: { type: string }
+        allowedEmails: { type: array, items: { type: string } }
+        allowedRoles: { type: array, items: { type: string } }
+    OIDCSettingsView:
+      type: object
+      additionalProperties: false
+      required: [hidePasswordLogin, providers]
+      properties:
+        hidePasswordLogin: { type: boolean }
+        providers: { type: array, items: { $ref: '#/components/schemas/OIDCProviderView' } }
+    OIDCSettingsEnvelope:
+      allOf: [{ $ref: '#/components/schemas/EnvelopeBase' }, { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/OIDCSettingsView' } } }]
+    OIDCProviderUpsert:
+      type: object
+      additionalProperties: false
+      required: [id, enabled, providerName, issuer, clientId, scopes, loginMode, allowPrivateNetwork, accessPolicy, allowedEmails, allowedRoles]
+      properties:
+        id: { type: string }
+        preset: { type: string }
+        enabled: { type: boolean }
+        providerName: { type: string }
+        issuer: { type: string }
+        clientId: { type: string }
+        clientSecret: { type: string }
+        clearClientSecret: { type: boolean }
+        scopes: { type: array, items: { type: string } }
+        loginMode: { type: string }
+        publicBaseUrl: { type: string }
+        allowPrivateNetwork: { type: boolean }
+        accessPolicy: { type: string }
+        allowedEmails: { type: array, items: { type: string } }
+        allowedRoles: { type: array, items: { type: string } }
+    OIDCSettingsUpsertRequest:
+      type: object
+      additionalProperties: false
+      required: [hidePasswordLogin, providers]
+      properties:
+        hidePasswordLogin: { type: boolean }
+        providers: { type: array, items: { $ref: '#/components/schemas/OIDCProviderUpsert' } }
+    OIDCTestRequest:
+      type: object
+      additionalProperties: false
+      required: [issuer]
+      properties:
+        issuer: { type: string }
+        allowPrivateNetwork: { type: boolean }
+    OIDCTestResult:
+      type: object
+      additionalProperties: false
+      required: [issuer, supportsDeviceFlow, supportsAuthCode, hasUserInfo, supportsRfc9207Iss, scopesSupported]
+      properties:
+        issuer: { type: string }
+        supportsDeviceFlow: { type: boolean }
+        supportsAuthCode: { type: boolean }
+        hasUserInfo: { type: boolean }
+        supportsRfc9207Iss: { type: boolean }
+        scopesSupported: { type: array, items: { type: string } }
+    OIDCTestEnvelope:
+      allOf: [{ $ref: '#/components/schemas/EnvelopeBase' }, { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/OIDCTestResult' } } }]

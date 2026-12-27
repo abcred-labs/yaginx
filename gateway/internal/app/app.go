@@ -20,6 +20,7 @@ Commands:
   report reset          Clear traffic statistics after Go-only writer confirmation.
   upgrade               Check, install, schedule, verify, or roll back releases.
   doctor                Validate configuration and optionally check PostgreSQL.
+  sso                   Show, configure, test, disable, or delete OIDC SSO providers.
   user                  List accounts or reset an account password.
   version               Print build metadata.
 `
@@ -49,6 +50,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runDoctor(ctx, args[1:], stdout, stderr)
 	case "node":
 		return runNode(ctx, args[1:], stdout, stderr)
+	case "sso":
+		return runSSO(ctx, args[1:], stdout, stderr)
 	case "user":
 		return runUser(ctx, args[1:], stdout, stderr)
 	default:
