@@ -1,6 +1,6 @@
 import {
   Ban, ClipboardList, Database, Globe, Home, LineChart, Mail, Network, Plug, Radar,
-  Settings, ShieldCheck, TriangleAlert,
+  Settings, ShieldCheck, TriangleAlert, UserRound,
 } from '@/ui/icons';
 import type { Icon } from '@/ui/icons';
 import React from 'react';
@@ -19,6 +19,7 @@ const ICONS: Record<string, Icon> = {
   MailOutlined: Mail,
   ApiOutlined: Plug,
   DatabaseOutlined: Database,
+  UserOutlined: UserRound,
 };
 
 export const MenuIcon: React.FC<{ name?: string }> = ({ name }) => {

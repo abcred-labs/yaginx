@@ -1,8 +1,9 @@
-import { Button, Tooltip, TooltipContent, TooltipTrigger } from '@modra/react';
+import { Button, StatusBadge, Tooltip, TooltipContent, TooltipTrigger } from '@modra/react';
 import { ArrowLeft, Moon, Sun } from '@/ui/icons';
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAppearance } from '@/appearance';
+import { useCapabilities } from '@/hooks/useCapabilities';
 import { InfoHint } from '@/ui/workbench';
 import { splitTrail, usePageMeta } from './PageMeta';
 
@@ -16,6 +17,7 @@ const IconTip: React.FC<React.PropsWithChildren<{ label: string }>> = ({ label, 
 const AppTopbar: React.FC = () => {
   const navigate = useNavigate();
   const { effectiveTheme, setPreference } = useAppearance();
+  const { isLiteMode, loaded } = useCapabilities();
   const { trail, title, description, backTo } = usePageMeta();
   const segments = splitTrail(trail);
   const isDark = effectiveTheme === 'dark';
@@ -42,11 +44,27 @@ const AppTopbar: React.FC = () => {
           <span className="truncate font-medium">{title}</span>
         </nav>
       </div>
-      <IconTip label={themeLabel}>
-        <Button variant="ghost" size="icon" aria-label={themeLabel} onClick={() => setPreference(isDark ? 'light' : 'dark')}>
-          {isDark ? <Sun className="size-4" /> : <Moon className="size-4" />}
-        </Button>
-      </IconTip>
+      <div className="flex shrink-0 items-center gap-2">
+        {loaded ? (
+          <IconTip label={isLiteMode ? 'SQLite 轻量模式：点击查看存储备份与升级 PostgreSQL 指引' : 'PostgreSQL 完整模式：点击查看数据库诊断'}>
+            <button
+              type="button"
+              onClick={() => navigate('/systems/database')}
+              className="cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              aria-label={isLiteMode ? '当前为 SQLite 轻量模式，点击查看存储与升级' : '当前为 PostgreSQL 完整模式，点击查看数据库诊断'}
+            >
+              <StatusBadge tone={isLiteMode ? 'warning' : 'success'} dot>
+                {isLiteMode ? 'SQLite Lite' : 'PostgreSQL Full'}
+              </StatusBadge>
+            </button>
+          </IconTip>
+        ) : null}
+        <IconTip label={themeLabel}>
+          <Button variant="ghost" size="icon" aria-label={themeLabel} onClick={() => setPreference(isDark ? 'light' : 'dark')}>
+            {isDark ? <Sun className="size-4" /> : <Moon className="size-4" />}
+          </Button>
+        </IconTip>
+      </div>
     </header>
   );
 };

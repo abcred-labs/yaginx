@@ -1,6 +1,6 @@
-import { AppShell, Menu, SiderCollapseButton, useSiderToggle } from '@modra/react';
+import { AppShell, Button, Menu, Result, SiderCollapseButton, useSiderToggle } from '@modra/react';
 import type { MenuItemType } from '@modra/react';
-import React, { Suspense, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useEffect, useMemo } from 'react';
 import { Link, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { ErrorBoundary } from 'react-error-boundary';
 import { IAuthContext, useAuth } from './RootAuthProvider';
@@ -12,7 +12,7 @@ import AppTopbar from './AppTopbar';
 import { PageMetaProvider } from './PageMeta';
 import { IMenuLink, filterMenusByCapabilities, menus } from '@/router/menu';
 import { useCapabilities } from '@/hooks/useCapabilities';
-import { persistSidebarCollapsed, readSidebarCollapsed } from './sidebarPreference';
+import { SIDEBAR_COLLAPSED_STORAGE_KEY } from './sidebarPreference';
 import { buildLoginRedirectPath } from '@/utils/safeRedirect';
 
 const toLeaf = (item: IMenuLink, parentPath = ''): MenuItemType => {
@@ -46,7 +46,7 @@ const findSelectedKey = (pathname: string, keys: string[]): string | undefined =
 const Brand: React.FC = () => {
   const { collapsed } = useSiderToggle();
   return (
-    <div className={`flex items-center gap-2 px-3 ${collapsed ? 'flex-col justify-center py-2' : 'h-14 justify-between'}`}>
+    <div className={`flex items-center gap-2 px-3 ${collapsed ? 'flex-col justify-center py-2' : 'h-12 justify-between'}`}>
       <span className="truncate text-[15px] font-semibold tracking-[0.16em]" aria-label="YAGINX">
         {collapsed ? 'YG' : 'YAGINX'}
       </span>
@@ -59,18 +59,13 @@ const UserLayout: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { isAuthorized, authReady }: IAuthContext = useAuth();
-  const { capabilities } = useCapabilities();
-  const [collapsed, setCollapsed] = useState(readSidebarCollapsed);
+  const { capabilities, status: capabilitiesStatus, error: capabilitiesError, reload: reloadCapabilities } = useCapabilities();
   const visibleMenus = useMemo(() => filterMenusByCapabilities(menus, capabilities), [capabilities]);
   const menuItems = useMemo(() => buildMenuItems(visibleMenus), [visibleMenus]);
   const menuKeys = useMemo(
     () => visibleMenus.flatMap((section) => (section.children?.length ? section.children : [section])).map((item) => item.path),
     [visibleMenus],
   );
-  const updateCollapsed = (next: boolean) => {
-    setCollapsed(next);
-    persistSidebarCollapsed(next);
-  };
 
   useEffect(() => {
     // 等静默刷新跑完再决定要不要踢到登录页：token 已经不在 localStorage 里了，
@@ -94,24 +89,35 @@ const UserLayout: React.FC = () => {
     return <Navigate to={`/login?redirect=${encodeURIComponent(redirect)}`} replace />;
   }
 
+  if (capabilitiesStatus === 'idle' || capabilitiesStatus === 'loading') {
+    // 等待网关能力声明就绪后再挂载路由与菜单，避免轻量模式首帧误判并触发 501。
+    return <Loading />;
+  }
+
+  if (capabilitiesStatus === 'error') {
+    return (
+      <div className="flex min-h-screen items-center justify-center p-6">
+        <Result
+          status="error"
+          title="无法读取网关运行模式"
+          subTitle={capabilitiesError ?? '获取 /api/system/capabilities 失败，请检查服务连接后重试。'}
+          extra={<Button onClick={reloadCapabilities}>重试</Button>}
+        />
+      </div>
+    );
+  }
+
   return (
     <PageMetaProvider>
       <AppShell
         fullscreen
         brand={<span className="text-base font-semibold tracking-wider">YAGINX</span>}
-        siderCollapsed={collapsed}
-        onSiderCollapse={updateCollapsed}
+        siderCollapsedStorageKey={SIDEBAR_COLLAPSED_STORAGE_KEY}
         siderTrigger={null}
         header={<AppTopbar />}
-        sidebar={(
-          <div className="flex h-full min-h-0 flex-col">
-            <Brand />
-            <div className="min-h-0 flex-1 overflow-y-auto">
-              <Menu mode="inline" items={menuItems} selectedKeys={selectedKey ? [selectedKey] : []} />
-            </div>
-            <SidebarAccount />
-          </div>
-        )}
+        sidebarHeader={<Brand />}
+        sidebar={<Menu mode="inline" items={menuItems} selectedKeys={selectedKey ? [selectedKey] : []} />}
+        sidebarFooter={<SidebarAccount />}
       >
         <div className="w-full p-3">
           <ErrorBoundary FallbackComponent={ErrorFallback} resetKeys={[location.pathname]} onReset={() => window.location.reload()}>

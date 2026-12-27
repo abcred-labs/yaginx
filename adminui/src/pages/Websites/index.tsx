@@ -6,11 +6,13 @@ import { Create } from './Create';
 import { Edit } from './Edit';
 import WebsiteAnalytics from '@/pages/ResourceViews/WebsiteAnalytics';
 import { FeatureGate } from '@/components/FeatureGate';
+import Loading from '@/components/Loading';
 import { useCapabilities } from '@/hooks/useCapabilities';
 
 const WebsiteDetailRedirect: React.FC = () => {
   const { id = '' } = useParams();
-  const { hasFeature } = useCapabilities();
+  const { hasFeature, loaded } = useCapabilities();
+  if (!loaded) return <Loading />;
   const target = hasFeature('analytics')
     ? `/website/${encodeURIComponent(id)}/analytics`
     : `/website/${encodeURIComponent(id)}`;
@@ -44,7 +46,14 @@ const WebsiteIndex: React.FC = () => {
         <Route path=":id/transforms" element={<Edit section="transforms" />} />
         <Route path=":id/responses" element={<Edit section="responses" />} />
         <Route path=":id/access" element={<Edit section="access" />} />
-        <Route path=":id/history" element={<Edit section="history" />} />
+        <Route
+          path=":id/history"
+          element={(
+            <FeatureGate feature="requestHistory" title="站点请求记录策略">
+              <Edit section="history" />
+            </FeatureGate>
+          )}
+        />
         <Route path="*" element={<NoFound />} />
       </Routes>
   )

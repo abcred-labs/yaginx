@@ -202,9 +202,9 @@ const List: React.FC = () => {
         );
       },
     },
-    // 行内操作只依赖稳定的 navigate / setState，列定义无需随其重建
+    // 行内操作只依赖稳定的 navigate / setState，随能力开关变化重建列定义
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  ], []);
+  ], [analyticsEnabled]);
 
   return (
     <WorkbenchPage

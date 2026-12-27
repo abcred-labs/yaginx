@@ -7,6 +7,7 @@ import { WorkbenchPage } from "@/ui/workbench";
 import { MonDateTimeRange, MonSegmented, eyebrowClass, type MonDayjsRange, type MonRangePreset } from "@/ui/monParts";
 import { AnalyticsDashboard } from "./AnalyticsDashboard";
 import { LiteOverview } from "./LiteOverview";
+import Loading from "@/components/Loading";
 import { useCapabilities } from "@/hooks/useCapabilities";
 import {
   AutoRefreshInterval,
@@ -26,7 +27,7 @@ const windowOptions = [
 ];
 
 const Home: React.FC = () => {
-  const { isLiteMode } = useCapabilities();
+  const { isLiteMode, loaded } = useCapabilities();
   const navigate = useNavigate();
   const [range, setRange] = useState(60 * 60);
   const [customRange, setCustomRange] = useState<MonDayjsRange | null>(null);
@@ -78,6 +79,10 @@ const Home: React.FC = () => {
   const activeWindowLabel = customWindow && customRange?.[0] && customRange[1]
     ? `${customRange[0].format("MM-DD HH:mm")} ~ ${customRange[1].format("MM-DD HH:mm")}`
     : windowOptions.find((item) => item.value === range)?.label;
+
+  if (!loaded) {
+    return <Loading />;
+  }
 
   if (isLiteMode) {
     return <LiteOverview />;

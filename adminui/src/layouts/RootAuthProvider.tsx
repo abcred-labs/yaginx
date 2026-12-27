@@ -85,13 +85,14 @@ export const RootAuthProvider = ({ children }: any) => {
 
   const authInfo = accessStore.authInfo();
   const isAuthorized = accessStore.hasValidSession();
+  const capabilitiesEnabled = accessStore.authReady && isAuthorized && Boolean(accessStore.token);
   const value: IAuthContext = useMemo(
     () => ({ authInfo, isAuthorized, authReady: accessStore.authReady, login, logout }),
     [accessStore.token, accessStore.tokenExpireTime, isAuthorized, accessStore.authReady],
   );
   return (
     <AuthContext.Provider value={value}>
-      <CapabilitiesProvider enabled={isAuthorized}>
+      <CapabilitiesProvider enabled={capabilitiesEnabled}>
         {children}
       </CapabilitiesProvider>
     </AuthContext.Provider>

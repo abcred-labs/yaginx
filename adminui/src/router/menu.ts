@@ -15,10 +15,10 @@ export const menus: IMenuLink[] = [
   },
   {
     path: "/website",
-    title: "配置",
+    title: "流量与配置",
     icon: "ClusterOutlined",
     children: [
-      { path: "/website", title: "站点", icon: "GlobalOutlined" },
+      { path: "/website", title: "站点管理", icon: "GlobalOutlined" },
       { path: "/resource/hosts", title: "Host 目录", icon: "GlobalOutlined" },
       { path: "/access-control/ip-blacklist", title: "访问控制", icon: "StopOutlined" }
     ]
@@ -41,8 +41,30 @@ export const menus: IMenuLink[] = [
     ],
   },
   {
+    path: "/systems/oidc",
+    title: "安全与集成",
+    icon: "SafetyCertificateOutlined",
+    children: [
+      {
+        path: "/systems/oidc",
+        title: "单点登录",
+        icon: "SafetyCertificateOutlined",
+      },
+      {
+        path: "/systems/integrations",
+        title: "API 与 MCP",
+        icon: "ApiOutlined",
+      },
+      {
+        path: "/systems/account",
+        title: "账号与安全",
+        icon: "UserOutlined",
+      },
+    ],
+  },
+  {
     path: "/systems/runtime",
-    title: "系统",
+    title: "系统与运维",
     icon: "SettingOutlined",
     children: [
       {
@@ -51,25 +73,19 @@ export const menus: IMenuLink[] = [
         icon: "SettingOutlined",
       },
       {
+        path: "/systems/acme",
+        title: "ACME 订单",
+        icon: "SafetyCertificateOutlined",
+      },
+      {
         path: "/systems/nodes",
         title: "节点与发布",
         icon: "ClusterOutlined",
       },
-      { path: "/systems/acme", title: "ACME 订单", icon: "SafetyCertificateOutlined" },
       {
         path: "/systems/notifications",
-        title: "通知",
+        title: "通知设置",
         icon: "MailOutlined",
-      },
-      {
-        path: "/systems/oidc",
-        title: "单点登录",
-        icon: "SafetyCertificateOutlined",
-      },
-      {
-        path: "/systems/integrations",
-        title: "API 集成",
-        icon: "ApiOutlined",
       },
       {
         path: "/systems/database",

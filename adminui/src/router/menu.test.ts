@@ -11,11 +11,13 @@ describe("management navigation", () => {
       "/monitor/traffic/request-trend",
       "/monitor/requestHistory/list",
       "/resource/hosts",
+      "/systems/oidc",
+      "/systems/integrations",
+      "/systems/account",
       "/systems/runtime",
       "/systems/nodes",
       "/systems/acme",
       "/systems/notifications",
-      "/systems/integrations",
       "/systems/database",
     ]));
     expect(new Set(paths).size).toBe(paths.length);

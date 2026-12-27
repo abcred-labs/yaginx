@@ -1,5 +1,6 @@
-import { Badge, Card, CardContent, CardHeader, CardTitle, Tabs, TabsContent, TabsList, TabsTrigger, Tooltip, TooltipContent, TooltipTrigger } from '@modra/react';
-import { CircleAlert, CircleCheck, CircleX, Info } from '@/ui/icons';
+import { Card, CardContent, CardHeader, CardTitle, StatusBadge, Tabs, TabsContent, TabsList, TabsTrigger, Tooltip, TooltipContent, TooltipTrigger } from '@modra/react';
+import type { StatusBadgeTone } from '@modra/react';
+import { Info } from '@/ui/icons';
 import React, { useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { usePublishPageMeta } from '@/layouts/PageMeta';
@@ -10,31 +11,19 @@ import { usePublishPageMeta } from '@/layouts/PageMeta';
 
 export type SignalTone = 'flow' | 'success' | 'warning' | 'danger' | 'neutral';
 
-const TONE_VARIANT = {
+const TONE_MAP: Record<SignalTone, StatusBadgeTone> = {
   flow: 'info',
   success: 'success',
   warning: 'warning',
-  danger: 'destructive',
-  neutral: 'secondary',
-} as const;
-
-const TONE_ICON = {
-  flow: Info,
-  success: CircleCheck,
-  warning: CircleAlert,
-  danger: CircleX,
-  neutral: Info,
-} as const;
-
-export const SignalTag: React.FC<{ tone?: SignalTone; children: React.ReactNode }> = ({ tone = 'neutral', children }) => {
-  const Icon = TONE_ICON[tone];
-  return (
-    <Badge variant={TONE_VARIANT[tone]} className="gap-1">
-      <Icon className="size-3" aria-hidden="true" />
-      {children}
-    </Badge>
-  );
+  danger: 'error',
+  neutral: 'neutral',
 };
+
+export const SignalTag: React.FC<{ tone?: SignalTone; children: React.ReactNode }> = ({ tone = 'neutral', children }) => (
+  <StatusBadge tone={TONE_MAP[tone]} dot>
+    {children}
+  </StatusBadge>
+);
 
 export const InfoHint: React.FC<{ content: React.ReactNode; label: string; stopClick?: boolean }> = ({ content, label, stopClick = false }) => (
   <Tooltip>

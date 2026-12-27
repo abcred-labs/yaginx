@@ -15,12 +15,19 @@ import { Trash2 } from "@/ui/icons";
 import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { websiteViewPath } from "./websiteViewRoute";
+import { useCapabilities } from "@/hooks/useCapabilities";
 
 const AUTO_RENEW_LABELS = { off: "未开启", active: "自动申请", stopped: "已停止" } as const;
 const ORDER_STATUS_LABELS: Record<string, string> = { pending: "等待处理", locked: "申请中", authorizing: "验证中", finalizing: "签发中", retry_wait: "等待重试", valid: "已完成", failed: "失败", canceled: "已取消" };
 
 const HostCatalog: React.FC = () => {
   const navigate = useNavigate();
+  const { hasFeature, isLiteMode } = useCapabilities();
+  const analyticsEnabled = hasFeature("analytics");
+  const websiteLinkTarget = (id: string) => (analyticsEnabled ? websiteViewPath(id) : `/website/${encodeURIComponent(id)}`);
+  const deleteWarningCopy = isLiteMode
+    ? "将移除该 Host 的配置并取消进行中的证书申请；已签发的证书不会被删除。"
+    : "将移除该 Host 的配置、取消进行中的证书申请，并清除其流量统计与请求记录；已签发的证书不会被删除。";
   const [host, setHost] = useState("");
   const [status, setStatus] = useState<ResourceCatalogStatus>();
   const [websiteAssociation, setWebsiteAssociation] = useState<ResourceCatalogWebsiteAssociation>();
@@ -52,7 +59,7 @@ const HostCatalog: React.FC = () => {
     const hosts = selectedRowKeys;
     confirmDanger({
       title: `删除已选择的 ${hosts.length} 个 Host？`,
-      description: "将移除这些 Host 的配置、取消进行中的证书申请，并清除其流量统计与请求记录；已签发的证书不会被删除。",
+      description: deleteWarningCopy,
       confirmText: "批量删除",
       cancelText: "取消",
       onConfirm: async () => {
@@ -71,7 +78,7 @@ const HostCatalog: React.FC = () => {
   const columns: ColumnDef<IResourceHost, unknown>[] = [
     { id: "host", header: "Host", cell: ({ row }) => <Button variant="link" className="h-auto p-0" onClick={() => navigate(`/resource/hosts/view/${encodeURIComponent(row.original.host)}`)}>{row.original.host}</Button> },
     { id: "status", header: "状态", meta: { minWidth: 116 }, cell: ({ row }) => <SignalTag tone={row.original.managementStatus === "managed" ? "success" : "warning"}>{row.original.managementStatus === "managed" ? "已托管" : "未托管"}</SignalTag> },
-    { id: "websites", header: "关联网站", cell: ({ row }) => row.original.websites.length ? <div className="flex flex-wrap">{row.original.websites.map((website) => <Button key={website.id} variant="link" size="sm" onClick={() => navigate(websiteViewPath(website.id))}>{website.name || website.id}</Button>)}</div> : "—" },
+    { id: "websites", header: "关联网站", cell: ({ row }) => row.original.websites.length ? <div className="flex flex-wrap">{row.original.websites.map((website) => <Button key={website.id} variant="link" size="sm" onClick={() => navigate(websiteLinkTarget(String(website.id)))}>{website.name || website.id}</Button>)}</div> : "—" },
     { id: "certificate", header: "证书", meta: { minWidth: 230 }, cell: ({ row }) => {
       const certificate = row.original.certificate;
       if (!certificate) {
@@ -116,7 +123,7 @@ const HostCatalog: React.FC = () => {
           title={bound ? "该 Host 已被站点绑定，请先在站点中移除" : undefined}
           onClick={() => confirmDanger({
             title: `删除 ${row.original.host}？`,
-            description: "将移除该 Host 的配置、取消进行中的证书申请，并清除其流量统计与请求记录；已签发的证书不会被删除。",
+            description: deleteWarningCopy,
             confirmText: "删除",
             cancelText: "取消",
             onConfirm: () => removeHost(row.original.host)
@@ -126,7 +133,7 @@ const HostCatalog: React.FC = () => {
     } }
   ];
   const paging = { pageIndex: (catalog?.paging.pageIndex ?? DEFAULT_PAGE_INDEX) - 1, pageSize: catalog?.paging.pageSize ?? DEFAULT_PAGE_SIZE };
-  return <WorkbenchPage eyebrow="CONFIGURATION / HOSTS" title="Host 目录" description="Host 资产清单：托管状态、关联站点、证书与自动申请、最近活动。点击 Host 查看流量与请求，配置请从关联站点进入。">
+  return <WorkbenchPage eyebrow="CONFIGURATION / HOSTS" title="Host 目录" description={isLiteMode ? "Host 资产清单：托管状态、关联站点、证书与自动申请。点击 Host 查看归属与证书详情，配置请从关联站点进入。" : "Host 资产清单：托管状态、关联站点、证书与自动申请、最近活动。点击 Host 查看流量与请求，配置请从关联站点进入。"}>
     <DataToolbar actions={<Button onClick={() => load(1)}>搜索</Button>}>
       <Input value={host} onChange={(event) => setHost(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") load(1); }} placeholder="Host（支持模糊搜索）" aria-label="Host" className="w-[280px]" />
       <Select value={status ?? ""} onValueChange={(value) => { const next = (value || undefined) as ResourceCatalogStatus | undefined; setStatus(next); void load(1, catalog?.paging.pageSize ?? DEFAULT_PAGE_SIZE, { status: next, websiteAssociation }); }}>

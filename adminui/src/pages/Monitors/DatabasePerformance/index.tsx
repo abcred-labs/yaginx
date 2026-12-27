@@ -1,6 +1,7 @@
 import { getDatabasePerformance, type DatabaseHealthLevel, type IDatabasePerformance } from "@/api/analytics";
 import { formatBytes, formatNumber } from "@/utils/formatters";
-import { Badge, Button, DataTable, Statistic, Tooltip, TooltipContent, TooltipTrigger } from "@modra/react";
+import { Badge, Button, CopyableText, DataTable, Statistic, StatusBadge, Tooltip, TooltipContent, TooltipTrigger } from "@modra/react";
+import Loading from "@/components/Loading";
 import type { ColumnDef, PaginationState } from "@tanstack/react-table";
 import dayjs from "dayjs";
 import React, { useEffect, useState } from "react";
@@ -95,32 +96,44 @@ const tableColumns: ColumnDef<TableRow, unknown>[] = [
   }
 ];
 
+const LITE_BACKUP_CMD = `sqlite3 /var/lib/yaginx/yaginx.db "VACUUM INTO '/tmp/yaginx-backup.db';"`;
+const LITE_EXPORT_CMD = `sudo yaginx database export --config /etc/yaginx/config.json --output yaginx-state.json`;
+const LITE_DRYRUN_CMD = `sudo yaginx database migrate-to-postgres --config /etc/yaginx/config.json --target-dsn "postgres://yaginx:<password>@127.0.0.1:5432/yaginx?sslmode=disable" --dry-run`;
+const LITE_MIGRATE_CMD = `sudo yaginx database migrate-to-postgres --config /etc/yaginx/config.json --target-dsn "postgres://yaginx:<password>@127.0.0.1:5432/yaginx?sslmode=disable" --switch-config`;
+const LITE_ROLLBACK_CMD = `sudo systemctl stop yaginx && sudo cp /etc/yaginx/config.json.sqlite.bak /etc/yaginx/config.json && sudo chmod 0600 /etc/yaginx/config.json && sudo systemctl start yaginx`;
+
 const LiteStorageAndUpgradePage: React.FC = () => (
   <WorkbenchPage
     eyebrow="SYSTEM / STORAGE"
     title="存储与升级（SQLite 轻量模式）"
     description="当前实例运行在单机 SQLite 轻量模式（WAL），可随时一键无损迁移至 PostgreSQL 完整模式。"
-    extra={<Badge variant="warning">SQLite Lite Mode</Badge>}
+    extra={<StatusBadge tone="warning" dot>SQLite Lite Mode</StatusBadge>}
   >
     <div className="space-y-4">
-      <SectionCard title="在线安全备份（WAL 模式）" description="WAL 模式下切勿直接 cp 主库文件，请使用 SQLite 在线备份命令。">
-        <div className="rounded-md border border-border bg-muted/40 p-3 font-mono text-xs space-y-1">
-          <div>sqlite3 /var/lib/yaginx/yaginx.db &quot;VACUUM INTO &apos;/tmp/yaginx-backup.db&apos;;&quot;</div>
-          <div># 或使用官方控制面导出命令（自动以 0600 权限写出）：</div>
-          <div>sudo yaginx database export --config /etc/yaginx/config.json --output yaginx-state.json</div>
+      <SectionCard title="1. 在线安全备份（WAL 模式）" description="WAL 模式下切勿直接 cp 主库文件，请使用 SQLite 在线备份或控制面导出命令。">
+        <div className="space-y-2 rounded-md border border-border bg-muted/40 p-3">
+          <div className="text-xs text-muted-foreground">SQLite 在线热备：</div>
+          <div className="overflow-x-auto"><CopyableText monospace value={LITE_BACKUP_CMD}>{LITE_BACKUP_CMD}</CopyableText></div>
+          <div className="pt-2 text-xs text-muted-foreground">或导出完整控制面状态包（自动以 0600 权限写出）：</div>
+          <div className="overflow-x-auto"><CopyableText monospace value={LITE_EXPORT_CMD}>{LITE_EXPORT_CMD}</CopyableText></div>
         </div>
       </SectionCard>
       <SectionCard
-        title="无损升级到 PostgreSQL 完整模式"
+        title="2. 无损升级到 PostgreSQL 完整模式"
         description="完整保留站点、域名、已签发证书与私钥、ACME 账户、账号会话、API 凭证、IP 黑名单与运行设置；自动备份原配置，支持 10 秒回滚。"
       >
-        <div className="rounded-md border border-border bg-muted/40 p-3 font-mono text-xs space-y-1">
-          <div># 1. 在线预演检查（只读）</div>
-          <div>sudo yaginx database migrate-to-postgres --config /etc/yaginx/config.json --target-dsn &quot;postgres://yaginx:&lt;password&gt;@127.0.0.1:5432/yaginx?sslmode=disable&quot; --dry-run</div>
-          <div className="pt-2"># 2. 停服正式迁移并自动切换配置</div>
-          <div>sudo systemctl stop yaginx</div>
-          <div>sudo yaginx database migrate-to-postgres --config /etc/yaginx/config.json --target-dsn &quot;postgres://yaginx:&lt;password&gt;@127.0.0.1:5432/yaginx?sslmode=disable&quot; --switch-config</div>
-          <div>sudo systemctl start yaginx</div>
+        <div className="space-y-2 rounded-md border border-border bg-muted/40 p-3">
+          <div className="text-xs text-muted-foreground">步骤 A：在线只读预演检查</div>
+          <div className="overflow-x-auto"><CopyableText monospace value={LITE_DRYRUN_CMD}>{LITE_DRYRUN_CMD}</CopyableText></div>
+          <div className="pt-2 text-xs text-muted-foreground">步骤 B：停服正式迁移并自动切换配置</div>
+          <div className="overflow-x-auto"><CopyableText monospace value="sudo systemctl stop yaginx">sudo systemctl stop yaginx</CopyableText></div>
+          <div className="overflow-x-auto"><CopyableText monospace value={LITE_MIGRATE_CMD}>{LITE_MIGRATE_CMD}</CopyableText></div>
+          <div className="overflow-x-auto"><CopyableText monospace value="sudo systemctl start yaginx">sudo systemctl start yaginx</CopyableText></div>
+        </div>
+      </SectionCard>
+      <SectionCard title="3. 10 秒快速回滚" description="迁移后如遇异常，原 SQLite 配置已自动备份至 /etc/yaginx/config.json.sqlite.bak，原库文件只读保留。">
+        <div className="overflow-x-auto rounded-md border border-border bg-muted/40 p-3">
+          <CopyableText monospace value={LITE_ROLLBACK_CMD}>{LITE_ROLLBACK_CMD}</CopyableText>
         </div>
       </SectionCard>
     </div>
@@ -305,7 +318,10 @@ const DatabasePerformanceContent: React.FC = () => {
 };
 
 export default function DatabasePerformance() {
-  const { hasFeature } = useCapabilities();
+  const { hasFeature, loaded } = useCapabilities();
+  if (!loaded) {
+    return <Loading />;
+  }
   if (!hasFeature("databaseDiagnostics")) {
     return <LiteStorageAndUpgradePage />;
   }
