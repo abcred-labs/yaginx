@@ -148,4 +148,13 @@ func TestSQLiteControlPlaneEndToEnd(t *testing.T) {
 	if err != nil || summary.ActiveRules != 1 || summary.BlockedTotal != 1 {
 		t.Fatalf("SummarizeIPBlacklist=%+v err=%v", summary, err)
 	}
+
+	// 6. SaveACMEAccount with nil registrationJSON must succeed (stored as empty BLOB, not NULL).
+	acmeAcc, err := store.SaveACMEAccount(ctx, "https://acme-v02.api.letsencrypt.org/directory", "ops@example.com", "", []byte("FAKE-PEM"), nil)
+	if err != nil {
+		t.Fatalf("SaveACMEAccount(nil registrationJSON): %v", err)
+	}
+	if acmeAcc.ID == 0 || acmeAcc.Email != "ops@example.com" {
+		t.Fatalf("unexpected ACME account: %+v", acmeAcc)
+	}
 }

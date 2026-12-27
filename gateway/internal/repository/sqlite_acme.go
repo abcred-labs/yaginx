@@ -388,6 +388,14 @@ FROM gateway_acme_account WHERE directory_url = ?`, strings.TrimSpace(directoryU
 }
 
 func (s *SQLite) SaveACMEAccount(ctx context.Context, directoryURL, email, accountURL string, privateKeyPEM, registrationJSON []byte) (ACMEAccount, error) {
+	if strings.TrimSpace(directoryURL) == "" || strings.TrimSpace(email) == "" || len(privateKeyPEM) == 0 {
+		return ACMEAccount{}, fmt.Errorf("ACME account directory, email and private key are required")
+	}
+	// database/sql encodes a nil []byte as SQL NULL, while an unregistered
+	// account is represented by an empty registration payload.
+	if registrationJSON == nil {
+		registrationJSON = []byte{}
+	}
 	now := formatSQLiteTime(time.Now().UTC())
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO gateway_acme_account (directory_url, email, account_url, created_at, updated_at, private_key_pem, registration_json)
