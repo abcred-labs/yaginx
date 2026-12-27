@@ -16,14 +16,14 @@ importers:
         specifier: 6.4.0
         version: 6.4.0(react@18.3.1)
       '@modra/react':
-        specifier: 0.0.259
-        version: 0.0.259(@tanstack/react-table@8.21.3(react-dom@18.3.1(react@18.3.1))(react@18.3.1))(@types/react-dom@18.3.0)(@types/react@18.3.3)(date-fns@4.4.0)(echarts@6.1.0)(react-day-picker@10.0.1(@types/react@18.3.3)(react@18.3.1))(react-dom@18.3.1(react@18.3.1))(react-hook-form@7.84.0(react@18.3.1))(react@18.3.1)
+        specifier: 0.0.262
+        version: 0.0.262(@tanstack/react-table@8.21.3(react-dom@18.3.1(react@18.3.1))(react@18.3.1))(@types/react-dom@18.3.0)(@types/react@18.3.3)(date-fns@4.4.0)(echarts@6.1.0)(react-day-picker@10.0.1(@types/react@18.3.3)(react@18.3.1))(react-dom@18.3.1(react@18.3.1))(react-hook-form@7.84.0(react@18.3.1))(react@18.3.1)
       '@modra/tailwind-preset':
-        specifier: 0.0.259
-        version: 0.0.259(tailwindcss@4.3.3)
+        specifier: 0.0.262
+        version: 0.0.262(tailwindcss@4.3.3)
       '@modra/tokens':
-        specifier: 0.0.259
-        version: 0.0.259
+        specifier: 0.0.262
+        version: 0.0.262
       '@tailwindcss/vite':
         specifier: 4.3.3
         version: 4.3.3(vite@7.1.7(@types/node@26.6.5)(jiti@2.7.0)(less@4.8.1)(lightningcss@1.32.0)(sass@1.84.0)(terser@5.49.2))
@@ -389,8 +389,8 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@modra/react@0.0.259':
-    resolution: {integrity: sha512-8kvg4B5tZ8ACTiY/c443d9IYkVtNFziW3scsiDqeJb0NEH4F//0E0ysVUZeEoyLBW9tAHGl6SCA6dSNHkHfOdg==}
+  '@modra/react@0.0.262':
+    resolution: {integrity: sha512-m/TwlA0rpukc4ekvPV6NiREXrSyN4C2jumtKJna7VKqvm1YaOOL0JmS3iHGYe7jtitXOjlI5e1KMPSMC5LnbOw==}
     engines: {node: '>=20'}
     peerDependencies:
       '@tanstack/react-table': ^8.21.3
@@ -424,8 +424,8 @@ packages:
       react-resizable-panels:
         optional: true
 
-  '@modra/tailwind-preset@0.0.259':
-    resolution: {integrity: sha512-xRW3W6jkyQh5/9laXP9rOFKEs2vmmXUgEOEMYd8c6qntcOUBNOv3XiYZ2h+zq45UVt3aqRx/ZDP2uJqlXELWMg==}
+  '@modra/tailwind-preset@0.0.262':
+    resolution: {integrity: sha512-mS9oc1cDRz8ruM1GZeJ7w3khEvRhFjEb7dtiVsswSCzRJerkwY9wGh28j77OJ81ul+F/4i+qPf9BiKezf+cmpQ==}
     peerDependencies:
       '@fontsource-variable/inter': ^5.0.0
       tailwindcss: ^4.0.0
@@ -433,8 +433,8 @@ packages:
       '@fontsource-variable/inter':
         optional: true
 
-  '@modra/tokens@0.0.259':
-    resolution: {integrity: sha512-7VKVpaHHlX5THOyb+oKb414blf87JyaQu9Vleyiw+j/24+5wwsWiPvUwHkiTQRINLjDk1iAGNYnBrznPaSkITA==}
+  '@modra/tokens@0.0.262':
+    resolution: {integrity: sha512-JSFXbX6NA0TNRqVOYKtJ0zbo/Qk8KWfS+73v8KFO4v7j/bKRgD4QplVlH92+eoXBZJAc192Id8+7wp9Htaehzg==}
 
   '@napi-rs/lzma-linux-x64-gnu@1.5.1':
     resolution: {integrity: sha512-oTXEIha4SsuXdTA4Iyskj0kpdx2yVXdhd75c2v3xGrHFfVMsbhTPZU/nMPL4sWKo4pBHm3aucLaqGlF696dTyQ==}
@@ -2957,7 +2957,7 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@modra/react@0.0.259(@tanstack/react-table@8.21.3(react-dom@18.3.1(react@18.3.1))(react@18.3.1))(@types/react-dom@18.3.0)(@types/react@18.3.3)(date-fns@4.4.0)(echarts@6.1.0)(react-day-picker@10.0.1(@types/react@18.3.3)(react@18.3.1))(react-dom@18.3.1(react@18.3.1))(react-hook-form@7.84.0(react@18.3.1))(react@18.3.1)':
+  '@modra/react@0.0.262(@tanstack/react-table@8.21.3(react-dom@18.3.1(react@18.3.1))(react@18.3.1))(@types/react-dom@18.3.0)(@types/react@18.3.3)(date-fns@4.4.0)(echarts@6.1.0)(react-day-picker@10.0.1(@types/react@18.3.3)(react@18.3.1))(react-dom@18.3.1(react@18.3.1))(react-hook-form@7.84.0(react@18.3.1))(react@18.3.1)':
     dependencies:
       '@radix-ui/react-accordion': 1.3.1(@types/react-dom@18.3.0)(@types/react@18.3.3)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       '@radix-ui/react-alert-dialog': 1.2.1(@types/react-dom@18.3.0)(@types/react@18.3.3)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -3003,12 +3003,12 @@ snapshots:
       - '@types/react'
       - '@types/react-dom'
 
-  '@modra/tailwind-preset@0.0.259(tailwindcss@4.3.3)':
+  '@modra/tailwind-preset@0.0.262(tailwindcss@4.3.3)':
     dependencies:
-      '@modra/tokens': 0.0.259
+      '@modra/tokens': 0.0.262
       tailwindcss: 4.3.3
 
-  '@modra/tokens@0.0.259': {}
+  '@modra/tokens@0.0.262': {}
 
   '@napi-rs/lzma-linux-x64-gnu@1.5.1':
     optional: true
