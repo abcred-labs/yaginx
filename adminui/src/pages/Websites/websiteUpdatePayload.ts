@@ -34,7 +34,13 @@ export const websiteUpdatePayload = (id: Int64, values: WebsiteUpdateValues): We
       });
     }
     if (!proxyRules.some((rule) => rule.isEnabled && rule.isFallback)) {
-      proxyRules.push({ isEnabled: true, isFallback: true, upstreamPoolId: 'legacy-default' });
+      proxyRules.push({
+        isEnabled: true,
+        isFallback: true,
+        upstreamPoolId: 'legacy-default',
+        ...(values.preserveOriginalHost ? { preserveOriginalHost: true } : {}),
+        ...(values.allowInvalidTlsCertificate ? { allowInvalidTlsCertificate: true } : {}),
+      });
     }
   }
   const ipAccessCIDRs = values.ipAccessCIDRs?.map((value) => value.trim()).filter(Boolean);

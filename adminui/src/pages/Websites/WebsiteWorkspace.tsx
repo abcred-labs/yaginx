@@ -191,8 +191,6 @@ const OverviewSection: React.FC<{ form: WebsiteForm; websiteId: string }> = ({ f
       <div className="flex flex-col gap-3">
         <SubHeading>连接行为</SubHeading>
         <div className="flex flex-wrap gap-x-10 gap-y-4">
-          <SwitchField name="preserveOriginalHost" label="保留原始 Host" onText="保留" offText="替换" />
-          <SwitchField name="allowInvalidTlsCertificate" label="忽略上游 TLS 证书错误" onText="忽略" offText="校验" />
           <SwitchField name="redirectHttpToHttps" label="HTTP 自动跳转 HTTPS" onText="开启" offText="关闭" />
         </div>
       </div>
@@ -283,7 +281,11 @@ export const WebsiteWorkspace: React.FC<{ section: WorkspaceSection }> = ({ sect
         : (configuredPools.length ? configuredPools : legacyPool);
       const hasFallback = (response.data.proxyRules ?? []).some((rule) => rule.isEnabled && rule.isFallback);
       const loadedRules = (response.data.proxyRules ?? []).map((rule) => ({ ...rule, targetType: rule.upstreamPoolId ? 'pool' as const : 'direct' as const })).sort((a, b) => Number(Boolean(a.isFallback)) - Number(Boolean(b.isFallback)));
-      const proxyRules = loadedRules.length ? (response.data.defaultDestination && !hasFallback ? [...loadedRules, { isEnabled: true, isFallback: true, upstreamPoolId: 'legacy-default', targetType: 'pool' as const }] : loadedRules) : (upstreamPools.length ? [{ isEnabled: true, isFallback: true, upstreamPoolId: upstreamPools[0].id, targetType: 'pool' as const }] : []);
+      const legacyRuleDefaults = {
+        ...(response.data.preserveOriginalHost ? { preserveOriginalHost: true } : {}),
+        ...(response.data.allowInvalidTlsCertificate ? { allowInvalidTlsCertificate: true } : {}),
+      };
+      const proxyRules = loadedRules.length ? (response.data.defaultDestination && !hasFallback ? [...loadedRules, { isEnabled: true, isFallback: true, upstreamPoolId: 'legacy-default', targetType: 'pool' as const, ...legacyRuleDefaults }] : loadedRules) : (upstreamPools.length ? [{ isEnabled: true, isFallback: true, upstreamPoolId: upstreamPools[0].id, targetType: 'pool' as const, ...legacyRuleDefaults }] : []);
       form.reset({ ...response.data, expectedUpdatedAt: response.data.updatedAt, hostBindings, upstreamPools, proxyRules, requestHistory: response.data.requestHistory ?? { mode: 'inherit' } });
       setWebsiteName(response.data.name ?? '');
       setDirty(false);

@@ -11,6 +11,24 @@ describe('websiteUpdatePayload', () => {
     });
   });
 
+  it('carries over legacy site-level host and TLS flags onto the synthesized fallback rule', () => {
+    const payload = websiteUpdatePayload('101', {
+      name: 'site',
+      defaultDestination: 'http://first.example',
+      preserveOriginalHost: true,
+      allowInvalidTlsCertificate: true,
+    });
+    expect(payload.proxyRules).toEqual([
+      {
+        isEnabled: true,
+        isFallback: true,
+        upstreamPoolId: 'legacy-default',
+        preserveOriginalHost: true,
+        allowInvalidTlsCertificate: true,
+      },
+    ]);
+  });
+
   it('does not duplicate an existing legacy pool or fallback', () => {
     const payload = websiteUpdatePayload('101', {
       name: 'site',
